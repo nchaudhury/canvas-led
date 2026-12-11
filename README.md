@@ -26,6 +26,17 @@ The layout saves itself to `canvas-led.cfg` next to the exe.
 
 **RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
 
+To start OpenRGB as admin at login without a UAC prompt, register a scheduled task from an elevated PowerShell. Without one, Canvas LED launches OpenRGB elevated itself, which costs one UAC prompt:
+
+```powershell
+$u = "$env:USERDOMAIN\$env:USERNAME"
+Register-ScheduledTask -TaskName 'OpenRGB Server (Canvas LED)' `
+  -Action (New-ScheduledTaskAction -Execute 'C:\Program Files\OpenRGB\OpenRGB.exe' -Argument '--server --noautoconnect') `
+  -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) `
+  -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) `
+  -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
+```
+
 ## Import a SignalRGB layout
 SignalRGB uses the same 320×200 canvas, so layouts carry over 1:1. That includes ARGB fan and strip components with their LED shapes and channel lengths. With OpenRGB running and Canvas LED closed:
 
