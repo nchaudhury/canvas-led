@@ -1,5 +1,5 @@
 # Builds canvas-led.exe with Zig's bundled clang (winget install zig.zig). No other dependencies.
-#   ./build.ps1           lean exe (~110 KB); uses an OpenRGB you installed yourself
+#   ./build.ps1           lean exe (~160 KB); uses an OpenRGB you installed yourself
 #   ./build.ps1 -Bundle   standalone exe: also carries a trimmed OpenRGB and the PawnIO setup, unpacked on first run
 param([switch]$Bundle)
 $ErrorActionPreference = 'Stop'
@@ -58,7 +58,7 @@ if ($Bundle) {
 $res = "$env:TEMP\canvas-led-icon.res"
 & $zig rc @rcflags -fo $res "$PSScriptRoot\src\canvas-led.rc"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& $zig cc -std=gnu17 -Os -s -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -target x86_64-windows-gnu "-Wl,--subsystem,windows" `
+& $zig cc -std=gnu17 -O2 -s -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -target x86_64-windows-gnu "-Wl,--subsystem,windows" `
   @ccflags "$PSScriptRoot\src\main.c" $res -o "$PSScriptRoot\canvas-led.exe" `
   -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32 @libs
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

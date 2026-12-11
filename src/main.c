@@ -32,14 +32,24 @@
 #define MAX_SAVED 512
 #define NFX 5
 
-#define C_BG     0x0e1014u
-#define C_PANEL  0x13161bu
-#define C_RAISE  0x1d2128u
-#define C_HOVER  0x181b21u
-#define C_BORDER 0x242931u
-#define C_TEXT   0xe8ebf0u
-#define C_DIM    0x8a92a0u
-#define C_ACCENT 0x6b8cffu
+// Pure greys: the lights are the only color on screen, and nothing tints how you judge them.
+#define C_BG     0x121212u
+#define C_PANEL  0x1b1b1bu
+#define C_RAISE  0x262626u   // buttons, hovered row
+#define C_HOT    0x363636u   // hovered button, selected row
+#define C_LINE   0x383838u   // dividers, empty slider track
+#define C_TEXT   0xf2f2f2u
+#define C_DIM    0xa0a0a0u
+#define C_OFF    0x6a6a6au   // controls the current effect ignores
+
+// Segoe Fluent Icons / Segoe MDL2 Assets code points (same in both)
+#define IC_SAVE   L"\xE74E"
+#define IC_OPEN   L"\xE838"
+#define IC_ROTATE L"\xE7AD"
+#define IC_HIDE   L"\xED1A"
+#define IC_SHOW   L"\xE890"
+#define IC_MINUS  L"\xE738"
+#define IC_PLUS   L"\xE710"
 
 typedef struct {
   char key[256];            // "device|location|zone" (or "...zone#k" for a component): persists placement
@@ -52,8 +62,9 @@ typedef struct {
   float x, y, sx, sy;       // top-left of the rotated box in canvas units; size of one grid cell
   int rot;                  // quarter turns clockwise
   int hidden;               // off the canvas; its LEDs are driven black
-  int label_w;              // cached text width in px (0 = measure)
-  uint32_t *lpx; RECT lr;   // label pixels captured after a full paint, replayed on animation frames
+  int lab;                  // where the tag's text starts in name (skips "device: " on multi-zone devices)
+  uint8_t *lm; int lw, lh;  // tag text as a coverage mask (NULL = render it on the next full paint)
+  RECT lr; int shown;       // tag position; shown = it has a free spot of its own
 } Item;
 
 // A component (fan, strip) occupying the next n LEDs of a zone, with its own LED shape: "zone key#k".
@@ -71,17 +82,17 @@ typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; } Pose;   /
 typedef struct { int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; int n; Pose *p; } Snap;
 #define NUNDO 64
 
-static const wchar_t *FX_NAME[NFX] = {L"Solid", L"Rainbow Wave", L"Side to Side", L"Breathing", L"Spectrum Cycle"};
+static const wchar_t *FX_NAME[NFX] = {L"Solid", L"Wave", L"Sweep", L"Breathe", L"Cycle"};
 
 static struct {
   HWND hwnd; float s; int W, H;
-  HDC mdc; HBITMAP bmp; HFONT f_ui, f_small, f_title, f_cap;
+  HDC mdc; HBITMAP bmp; HFONT f_ui, f_small, f_title, f_cap, f_icon;
   int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; double t; LARGE_INTEGER qpf, last;
   Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
-  int sel, drag, slider, hover, list_first, full, tracking; float dox, doy;
-  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, loadbtn;
+  int sel, drag, slider, hover, list_first, full, tracking, was_sel, moved; float dox, doy;
+  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, colr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, loadbtn;
   RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 0 = closed), its HSV
-  int y_cap_fx, y_spd, y_brt, y_fps, y_col, y_cap_dev, row_h;
+  int y_cap_fx, y_cap_dev, row_h;
   Pose saved[MAX_SAVED]; int nsaved;
   Snap undo[NUNDO]; int nundo;
   Shape *shapes; int nshapes;
@@ -321,6 +332,7 @@ static void add_item(Net *n, int ctrl, const char *dev, const char *loc, const c
   snprintf(it->key, sizeof it->key, "%s|%s|%s", dev, loc, zone);
   char nm[120]; if (nzones > 1) snprintf(nm, sizeof nm, "%s: %s", dev, zone); else snprintf(nm, sizeof nm, "%s", dev);
   MultiByteToWideChar(CP_UTF8, 0, nm, -1, it->name, 128);
+  if (nzones > 1) { int d = MultiByteToWideChar(CP_UTF8, 0, dev, -1, NULL, 0) + 1; if (d < (int)wcslen(it->name)) it->lab = d; }
   it->ctrl = ctrl; it->zone = zi; it->led0 = led0; it->n = (int)cnt; it->lmin = (int)lmin; it->lmax = (int)lmax;
   it->gx = calloc(cnt + 1, 2); it->gy = calloc(cnt + 1, 2); it->col = calloc(cnt + 1, 4);
   if (type == 2 && map && mw && mh && mw <= 4096 && mh <= 4096) {
@@ -387,7 +399,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
 }
 
 static void free_net(Net *n) {
-  for (int k = 0; k < n->nitems; k++) { free(n->items[k].gx); free(n->items[k].gy); free(n->items[k].col); free(n->items[k].lpx); }
+  for (int k = 0; k < n->nitems; k++) { free(n->items[k].gx); free(n->items[k].gy); free(n->items[k].col); free(n->items[k].lm); }
   free(n->items); free(n->ctrls); free(n->frame); free(n->prev);
 }
 static DWORD WINAPI net_thread(LPVOID hwnd) {
@@ -588,37 +600,33 @@ static void tick_leds(void) {
 }
 
 // ---------------------------------------------------------------- pixel drawing
-static void fill(int x, int y, int w, int h, uint32_t c) {
-  int x0 = maxi(x, 0), y0 = maxi(y, 0), x1 = mini(x + w, PW), y1 = mini(y + h, PH);
-  for (int j = y0; j < y1; j++) { uint32_t *r = P + j * PW; for (int i = x0; i < x1; i++) r[i] = c; }
-}
 static void blend(int x, int y, int w, int h, uint32_t c, int a) {  // a: 0..256
   int x0 = maxi(x, 0), y0 = maxi(y, 0), x1 = mini(x + w, PW), y1 = mini(y + h, PH);
-  for (int j = y0; j < y1; j++) { uint32_t *r = P + j * PW; for (int i = x0; i < x1; i++) r[i] = lerp8(c, r[i], (uint32_t)a); }
-}
-static float inset(int j, int h, int r) {  // how far row j of a rounded rect (height h, radius r) starts in from its side
-  if (j >= r && j < h - r) return 0;
-  float dy = j < r ? r - j - .5f : j - (h - r) + .5f;
-  return r - sqrtf(fmaxf(0, r * r - dy * dy));
-}
-static void rrecta(int x, int y, int w, int h, int r, uint32_t c, int a) {  // rounded rect, antialiased corners; a: 0..256 opacity
-  r = mini(r, mini(w, h) / 2);
-  for (int j = 0; j < h; j++) {
-    float in = inset(j, h, r); int ii = (int)in, e = (int)((1.f - (in - ii)) * a);
-    if (a >= 256) fill(x + ii + 1, y + j, w - 2 * ii - 2, 1, c); else blend(x + ii + 1, y + j, w - 2 * ii - 2, 1, c, a);
-    blend(x + ii, y + j, 1, 1, c, e); blend(x + w - 1 - ii, y + j, 1, 1, c, e);
+  for (int j = y0; j < y1; j++) {
+    uint32_t *r = P + j * PW;
+    if (a >= 256) for (int i = x0; i < x1; i++) r[i] = c;
+    else for (int i = x0; i < x1; i++) r[i] = lerp8(c, r[i], (uint32_t)a);
   }
 }
-static void rrect(int x, int y, int w, int h, int r, uint32_t c) { rrecta(x, y, w, h, r, c, 256); }
-static void rring(int x, int y, int w, int h, int r, int t, uint32_t c) {  // outline of a rounded rect, t px thick
+static void fill(int x, int y, int w, int h, uint32_t c) { blend(x, y, w, h, c, 256); }
+// Rounded rect with antialiased corners, at opacity a (0..256): filled when t is 0, else an outline t px thick.
+static void rshape(int x, int y, int w, int h, int r, int t, uint32_t c, int a) {
   r = mini(r, mini(w, h) / 2);
-  for (int j = 0; j < h; j++) {
-    float in = inset(j, h, r); int ii = (int)in, e = (int)((1.f - (in - ii)) * 256);
-    if (j < t || j >= h - t) fill(x + ii + 1, y + j, w - 2 * ii - 2, 1, c);
-    else { int k = t + (int)inset(j - t, h - 2 * t, maxi(r - t, 0)); fill(x + ii + 1, y + j, k - ii - 1, 1, c); fill(x + w - k, y + j, k - ii - 1, 1, c); }
-    blend(x + ii, y + j, 1, 1, c, e); blend(x + w - 1 - ii, y + j, 1, 1, c, e);
+  if (t) {
+    int k = maxi(r, t);
+    blend(x + r, y, w - 2 * r, t, c, a); blend(x + r, y + h - t, w - 2 * r, t, c, a);
+    blend(x, y + k, t, h - 2 * k, c, a); blend(x + w - t, y + k, t, h - 2 * k, c, a);
+  } else { blend(x + r, y, w - 2 * r, r, c, a); blend(x, y + r, w, h - 2 * r, c, a); blend(x + r, y + h - r, w - 2 * r, r, c, a); }
+  for (int j = 0; j < r; j++) for (int i = 0; i < r; i++) {
+    float dx = r - i - .5f, dy = r - j - .5f, d = sqrtf(dx * dx + dy * dy), k = clampf(r - d + .5f, 0, 1);
+    if (t) k -= clampf(r - t - d + .5f, 0, 1);
+    int e = (int)(k * a); if (e <= 0) continue;
+    blend(x + i, y + j, 1, 1, c, e); blend(x + w - 1 - i, y + j, 1, 1, c, e);
+    blend(x + i, y + h - 1 - j, 1, 1, c, e); blend(x + w - 1 - i, y + h - 1 - j, 1, 1, c, e);
   }
 }
+static void rrect(int x, int y, int w, int h, int r, uint32_t c) { rshape(x, y, w, h, r, 0, c, 256); }
+static void disc(int cx, int cy, int d, uint32_t c) { rrect(cx - d / 2, cy - d / 2, d, d, d / 2, c); }
 static void round_corners(RECT c, int r, uint32_t bg) {  // fade what lies outside rounded corners back to bg
   for (int j = 0; j < r; j++) for (int i = 0; i < r; i++) {
     float dx = r - i - .5f, dy = r - j - .5f, out = clampf(sqrtf(dx * dx + dy * dy) - r + .5f, 0, 1);
@@ -627,72 +635,89 @@ static void round_corners(RECT c, int r, uint32_t bg) {  // fade what lies outsi
     for (int q = 0; q < 4; q++) blend(xs[q & 1], ys[q >> 1], 1, 1, bg, (int)(out * 256));
   }
 }
+// Darkens the preview behind a device. The pixel's unused top byte marks what is already dark, so where devices
+// overlap the shade stays even instead of stacking. (The preview repaints first each frame, which clears the marks.)
+static void shade(RECT q, int r) {
+  int h = q.bottom - q.top, y1 = mini(q.bottom, G.canvas.bottom);
+  for (int y = q.top; y < y1; y++) {
+    int j = mini(y - q.top, h - 1 - (y - q.top)); float dy = r - j - .5f, in = j < r ? r - sqrtf(fmaxf(0, r * r - dy * dy)) : 0;
+    int a = q.left + (int)in, b = q.right - 1 - (int)in, edge = (int)((1.f - (in - (int)in)) * 176); uint32_t *row = P + y * PW;
+    for (int x = a; x <= b && x < G.canvas.right; x++) {
+      if (row[x] >> 24) continue;
+      int rim = x == a || x == b;
+      row[x] = lerp8(0x060606, row[x], rim ? edge : 176) | (rim ? 0 : 1u << 24);
+    }
+  }
+}
 static inline uint32_t addc(uint32_t d, uint32_t c, uint32_t g) {  // d + c * g/256 per channel, saturating
   uint32_t r = (d >> 16 & 255) + ((c >> 16 & 255) * g >> 8), gg = (d >> 8 & 255) + ((c >> 8 & 255) * g >> 8), b = (d & 255) + ((c & 255) * g >> 8);
   return RGB3(r > 255 ? 255 : r, gg > 255 ? 255 : gg, b > 255 ? 255 : b);
 }
-// A round LED of diameter d: an antialiased disc plus a soft additive halo. Masks are built once per diameter.
+// A round LED of diameter d: its soft additive halo (glow), or the antialiased disc itself. Masks are built once per diameter.
 #define LED_MAX 64
 static struct { int m; uint8_t *core, *glow; } MK[LED_MAX + 1];
-static void led(int cx, int cy, int d, uint32_t c) {
+static void led(int cx, int cy, int d, uint32_t c, int glow) {
   d = mini(d, LED_MAX);
-  if (d < 4) { fill(cx - d / 2, cy - d / 2, d, d, c); return; }
+  if (d < 4) { if (!glow) fill(cx - d / 2, cy - d / 2, d, d, c); return; }
   int R = (int)ceilf(d * 1.2f), m = 2 * R + 1; float rc = d / 2.f;
   if (!MK[d].core) {
     uint8_t *b = malloc(2u * m * m); if (!b) return;
     for (int y = 0; y < m; y++) for (int x = 0; x < m; x++) {
       float r = hypotf(x - R, y - R), g = clampf(1.f - (r - rc) / (R + .5f - rc), 0, 1);
       b[y * m + x] = (uint8_t)(clampf(rc - r + .5f, 0, 1) * 255.f);
-      b[m * m + y * m + x] = r < rc ? 0 : (uint8_t)(g * g * 80.f);
+      b[m * m + y * m + x] = (uint8_t)(g * g * 80.f);
     }
     MK[d].m = m; MK[d].core = b; MK[d].glow = b + m * m;
   }
-  RECT k = G.canvas;   // halos stay on the canvas
-  int x0 = maxi(cx - R, k.left), y0 = maxi(cy - R, k.top), x1 = mini(cx + R + 1, k.right), y1 = mini(cy + R + 1, k.bottom);
+  RECT k = G.canvas; int e = glow ? R : d / 2 + 1;   // halos stay on the canvas
+  int x0 = maxi(cx - e, k.left), y0 = maxi(cy - e, k.top), x1 = mini(cx + e + 1, k.right), y1 = mini(cy + e + 1, k.bottom);
   for (int y = y0; y < y1; y++) {
-    uint32_t *row = P + y * PW; const uint8_t *co = MK[d].core + (y - cy + R) * m - cx + R, *gl = MK[d].glow + (y - cy + R) * m - cx + R;
-    for (int x = x0; x < x1; x++) {
-      if (co[x]) row[x] = lerp8(c, row[x], co[x] + (co[x] >> 7));
-      else if (gl[x]) row[x] = addc(row[x], c, gl[x]);
-    }
+    uint32_t *row = P + y * PW; const uint8_t *q = (glow ? MK[d].glow : MK[d].core) + (y - cy + R) * m - cx + R;
+    if (glow) { for (int x = x0; x < x1; x++) if (q[x]) row[x] = addc(row[x], c, q[x]); }
+    else for (int x = x0; x < x1; x++) if (q[x]) row[x] = lerp8(c, row[x], q[x] + (q[x] >> 7));
   }
 }
 static void txt(HFONT f, uint32_t c, int x, int y, int w, int h, const wchar_t *s, UINT fl) {
   SelectObject(G.mdc, f); SetTextColor(G.mdc, cref(c));
   RECT r = {x, y, x + w, y + h}; DrawTextW(G.mdc, s, -1, &r, fl | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+  GdiFlush();   // so text and direct pixel writes can be mixed in any order
 }
 static int rw(RECT r) { return r.right - r.left; }
 static int rh(RECT r) { return r.bottom - r.top; }
+static void txtr(HFONT f, uint32_t c, RECT r, const wchar_t *s, UINT fl) { txt(f, c, r.left, r.top, rw(r), rh(r), s, fl); }
+static int text_w(HFONT f, const wchar_t *s) { SIZE z = {0}; SelectObject(G.mdc, f); GetTextExtentPoint32W(G.mdc, s, (int)wcslen(s), &z); return z.cx; }
 
 // ---------------------------------------------------------------- layout & painting
 static void layout(void) {
-  int W = G.W, H = G.H;
-  SetRect(&G.top, 0, 0, W, S(52));
-  SetRect(&G.panel, W - S(296), G.top.bottom, W, H);
-  SetRect(&G.info, 0, H - S(52), G.panel.left, H);
-  RECT a = {S(24), G.top.bottom + S(20), G.panel.left - S(24), G.info.top};
-  int aw = maxi(rw(a), 16), ah = maxi(rh(a), 10), cw = aw, ch = (int)(aw * CH / CW);
+  int W = G.W, H = G.H, m = S(20), head = S(46), foot = S(52);
+  SetRect(&G.panel, W - S(324), S(4), W - S(12), H - S(12));
+  // left side, as one block from the top: status row, canvas, selection toolbar
+  int aw = maxi(G.panel.left - 2 * m, 16), ah = maxi(H - S(16) - head - foot, 10), cw = aw, ch = (int)(aw * CH / CW);
   if (ch > ah) { ch = ah; cw = (int)(ah * CW / CH); }
-  SetRect(&G.canvas, a.left + (aw - cw) / 2, a.top + (ah - ch) / 2, 0, 0);
-  G.canvas.right = G.canvas.left + cw; G.canvas.bottom = G.canvas.top + ch;
-  int x = G.panel.left + S(20), w = G.panel.right - S(20) - x, y = G.panel.top + S(18);
-  G.y_cap_fx = y; y += S(26);
-  for (int i = 0; i < NFX; i++) { SetRect(&G.fxr[i], x, y, x + w, y + S(34)); y += S(36); }
-  y += S(16); G.y_spd = y; y += S(24); SetRect(&G.spd, x, y, x + w, y + S(18)); y += S(26);
-  G.y_brt = y; y += S(24); SetRect(&G.brt, x, y, x + w, y + S(18)); y += S(26);
-  G.y_fps = y; y += S(24); SetRect(&G.fpsr, x, y, x + w, y + S(18)); y += S(26);
-  G.y_col = y; y += S(26); SetRect(&G.sw1, x, y, x + S(56), y + S(28)); SetRect(&G.sw2, x + S(64), y, x + S(120), y + S(28));
-  SetRect(&G.rbw, x + S(128), y, x + w, y + S(28));
-  y += S(28) + S(26); G.y_cap_dev = y; y += S(26);
-  SetRect(&G.list, x - S(8), y, x + w + S(8), H - S(12)); G.row_h = S(32);
-  int by = G.info.top + S(12), bh = G.info.bottom - S(12);
-  SetRect(&G.rotbtn, G.info.right - S(24) - S(84), by, G.info.right - S(24), bh);
-  SetRect(&G.hidebtn, G.rotbtn.left - S(8) - S(72), by, G.rotbtn.left - S(8), bh);
-  SetRect(&G.plus, G.hidebtn.left - S(8) - S(32), by, G.hidebtn.left - S(8), bh);
-  SetRect(&G.minus, G.plus.left - S(4) - S(32), by, G.plus.left - S(4), bh);
-  int bw = (w - S(8)) / 2;
-  SetRect(&G.savebtn, x, S(11), x + bw, G.top.bottom - S(11)); SetRect(&G.loadbtn, x + bw + S(8), S(11), x + w, G.top.bottom - S(11));
-  // color picker popover: under the swatches, lifted to stay on screen; covers the device list while open
+  int cx = m + (aw - cw) / 2, cy = S(4) + head;
+  SetRect(&G.canvas, cx, cy, cx + cw, cy + ch);
+  SetRect(&G.top, cx, S(4), cx + cw, cy - S(10));
+  SetRect(&G.info, cx, G.canvas.bottom + S(12), cx + cw, G.canvas.bottom + foot);
+  SetRect(&G.savebtn, G.top.right - S(80), G.top.top, G.top.right, G.top.bottom);
+  SetRect(&G.loadbtn, G.savebtn.left - S(88), G.top.top, G.savebtn.left - S(8), G.top.bottom);
+  SetRect(&G.hidebtn, G.info.right - S(88), G.info.top, G.info.right, G.info.bottom);
+  SetRect(&G.rotbtn, G.hidebtn.left - S(104), G.info.top, G.hidebtn.left - S(8), G.info.bottom);
+  SetRect(&G.plus, G.rotbtn.left - S(8) - S(36), G.info.top, G.rotbtn.left - S(8), G.info.bottom);
+  SetRect(&G.minus, G.plus.left - S(72) - S(36), G.info.top, G.plus.left - S(72), G.info.bottom);
+  // panel: effect tiles, then one row per setting (label left, control right), then the device list
+  int x = G.panel.left + S(20), w = G.panel.right - S(20) - x, y = G.panel.top + S(16), g = S(8), tw = (w - (NFX - 1) * g) / NFX;
+  G.y_cap_fx = y; y += S(30);
+  for (int i = 0; i < NFX; i++) SetRect(&G.fxr[i], x + i * (tw + g), y, x + i * (tw + g) + tw, y + S(64));
+  y += S(78); SetRect(&G.colr, x, y, x + w, y + S(36)); y += S(36);
+  SetRect(&G.sw2, x + w - S(44), G.colr.top + S(6), x + w, G.colr.bottom - S(6));
+  SetRect(&G.sw1, G.sw2.left - S(52), G.sw2.top, G.sw2.left - S(8), G.sw2.bottom);
+  SetRect(&G.rbw, x, y, x + w, y + S(36)); y += S(40);
+  RECT *sl[3] = {&G.spd, &G.brt, &G.fpsr};
+  for (int i = 0; i < 3; i++) { SetRect(sl[i], x + S(86), y + S(8), x + w - S(58), y + S(26)); y += S(34); }
+  y += S(14); G.y_cap_dev = y; y += S(42);
+  SetRect(&G.list, x - S(10), y, x + w + S(10), G.panel.bottom - S(10));
+  G.row_h = maxi(rh(G.list) / maxi(rh(G.list) / S(30), 1), S(30));   // whole rows that fill the list
+  // color picker popover: under the swatches, lifted to stay on screen; covers what is below while open
   int ph = S(12 + 120 + 12 + 14 + 14 + 24 + 10 + 20 + 10), py = mini(G.sw1.bottom + S(10), H - ph - S(10));
   SetRect(&G.pop, x - S(8), py, x + w + S(8), py + ph);
   int ix = G.pop.left + S(12), iw = rw(G.pop) - S(24), pw = (iw - 7 * S(8)) / 8;
@@ -704,91 +729,129 @@ static void layout(void) {
 }
 static int list_rows(void) { return maxi(rh(G.list) / G.row_h, 1); }
 static int resizable(void) { return G.sel >= 0 && G.net.items[G.sel].lmax > G.net.items[G.sel].lmin; }
+static int uses_color(int i) { return G.effect == 2 || (i == 0 && G.effect != 1 && G.effect != 4); }   // does the effect use color i (0 or 1)?
+static RECT swatch1(void) { return uses_color(1) ? G.sw1 : G.sw2; }   // color 1 takes the right edge when it is alone
 static RECT handle_px(RECT r) {  // grab area of the resize corner; never more than the item's bottom-right quarter
   return (RECT){maxi(r.left + rw(r) / 2, r.right - S(12)), maxi(r.top + rh(r) / 2, r.bottom - S(12)), r.right + S(6), r.bottom + S(6)};
 }
 
-static RECT label_rect(Item *it, RECT r) {  // name chip above the item (below it when upside down)
-  RECT c = G.canvas;
-  if (!it->label_w) { SIZE sz; SelectObject(G.mdc, G.f_small); GetTextExtentPoint32W(G.mdc, it->name, (int)wcslen(it->name), &sz); it->label_w = sz.cx + S(18); }
-  int lw = mini(it->label_w, maxi(rw(r), S(44))), lh = S(18), lx = maxi(c.left, mini(r.left, c.right - lw));
-  int ly = it->rot == 2 ? r.bottom + S(2) : r.top - lh - S(2);
-  if (ly < c.top) ly = r.top + S(2);
-  if (ly + lh > c.bottom) ly = r.bottom - lh - S(2);
-  return (RECT){lx, ly, lx + lw, ly + lh};
+// Name tags. The text is rendered once into an 8-bit mask, so every frame can blend it over the live canvas without GDI.
+static void label_mask(Item *it) {   // draws in the top-left of the back buffer: only call before a full repaint
+  const wchar_t *s = it->name + it->lab; int w = mini(text_w(G.f_small, s), S(200)), h = S(20);
+  fill(0, 0, w, h, 0); txt(G.f_small, 0xffffff, 0, 0, w, h, s, DT_END_ELLIPSIS);
+  it->lw = it->lh = 0;
+  if (!(it->lm = malloc((size_t)w * h + 1))) return;
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) it->lm[y * w + x] = (uint8_t)P[y * PW + x];
+  it->lw = w; it->lh = h;
 }
+static int tag_blocked(const RECT *l, int k) {   // would item k's tag cover another device, or a tag placed before it?
+  RECT o;
+  for (int q = 0; q < G.net.nitems; q++) {
+    Item *it = &G.net.items[q]; if (q == k || it->hidden) continue;
+    RECT r = item_px(it); if (IntersectRect(&o, l, &r) || (q < k && it->shown && IntersectRect(&o, l, &it->lr))) return 1;
+  }
+  return 0;
+}
+// Puts each tag in the first free spot around its device. With no free spot the tag shows only while its device is
+// hovered or selected (shown = 0).
+static void place_labels(void) {
+  RECT c = G.canvas; int g = S(4); InflateRect(&c, -g, -g);
+  for (int k = 0; k < G.net.nitems; k++) {
+    Item *it = &G.net.items[k]; RECT r = item_px(it); int w = it->lw + S(16), h = it->lh, my = (r.top + r.bottom - h) / 2;
+    POINT at[6] = {{r.left, r.top - h - g}, {r.left, r.bottom + g}, {r.right - w, r.top - h - g}, {r.right - w, r.bottom + g}, {r.right + g, my}, {r.left - w - g, my}};
+    it->shown = 0;
+    for (int i = 0; i < 6 && !it->shown && !it->hidden; i++) {
+      RECT l = {at[i].x, at[i].y, at[i].x + w, at[i].y + h};
+      if (l.left >= c.left && l.top >= c.top && l.right <= c.right && l.bottom <= c.bottom && !tag_blocked(&l, k)) { it->lr = l; it->shown = 1; }
+    }
+    if (!it->shown) {   // for hover and selection: above the device, or below when there is no room
+      int lx = maxi(c.left, mini(r.left, c.right - w)), ly = at[0].y >= c.top ? at[0].y : mini(at[1].y, c.bottom - h);
+      SetRect(&it->lr, lx, ly, lx + w, ly + h);
+    }
+  }
+}
+static void paint_label(const Item *it, int sel) {
+  RECT l = it->lr; uint32_t c = sel ? 0x111111 : C_TEXT;
+  rshape(l.left, l.top, rw(l), rh(l), rh(l) / 2, 0, sel ? 0xffffff : 0x0c0c0c, sel ? 256 : 150);
+  for (int y = 0; y < it->lh; y++) {
+    uint32_t *row = P + (l.top + y) * PW + l.left + S(8); const uint8_t *m = it->lm + y * it->lw;
+    for (int x = 0; x < it->lw; x++) if (m[x]) row[x] = lerp8(c, row[x], m[x] + (m[x] >> 7));
+  }
+}
+static int hot_item(void) {   // hovered on the canvas or in the device list
+  int k = G.hover >= 2000 ? G.hover - 2000 : G.hover >= 1000 ? G.hover - 1000 : -1;
+  return k < G.net.nitems ? k : -1;
+}
+
+// Painted in layers (shade, outlines, halos, LEDs, tags, selection), never device by device, so an overlapping
+// device cannot dim or cut up another one.
 static void paint_canvas(void) {
-  RECT c = G.canvas; int cw = rw(c), ch = rh(c); float ppu = cw / CW, t = (float)G.t, k = G.bright * 0.26f;
+  RECT c = G.canvas; int cw = rw(c), ch = rh(c), n = G.net.nitems, hot = hot_item(); float ppu = cw / CW, t = (float)G.t, k = G.bright * 0.28f;
   // Preview: the same effect function sampled every 4 px, lerped across, rows copied down; dimmed so LEDs stand out.
-  for (int y = 0; y < ch; y += 4) {
+  // Only Wave varies down the canvas; for the others one strip of rows is computed and copied.
+  int step = G.effect == 1 ? 4 : ch;
+  for (int y = 0; y < ch; y += step) {
     float v = (y + 2.f) / ch; uint32_t *r0 = P + (c.top + y) * PW + c.left, a = dim(fx(0, v, t), k);
     for (int x = 0; x < cw; x += 4) {
       uint32_t b = dim(fx(fminf((x + 4.f) / cw, 1.f), v, t), k);
       for (int i = 0; i < 4 && x + i < cw; i++) r0[x + i] = lerp8(a, b, 256 - 64 * i);
       a = b;
     }
-    for (int j = 1; j < 4 && y + j < ch; j++) memcpy(r0 + j * PW, r0, cw * 4u);
+    for (int j = 1; j < step && y + j < ch; j++) memcpy(r0 + j * PW, r0, cw * 4u);
   }
-  for (int i = 20; i < CW; i += 20) blend(c.left + (int)(i * ppu), c.top, 1, ch, 0xffffff, 12);
-  for (int j = 20; j < CH; j += 20) blend(c.left, c.top + (int)(j * ppu), cw, 1, 0xffffff, 12);
-  for (int k2 = 0; k2 < G.net.nitems; k2++) {
-    Item *it = &G.net.items[k2]; RECT r = item_px(it); int sel = k2 == G.sel;
-    if (it->hidden) continue;
-    int rad = mini(S(8), mini(rw(r), rh(r)) / 2);
-    rrecta(r.left, r.top, rw(r), rh(r), rad, 0x05070a, 170);
-    rring(r.left, r.top, rw(r), rh(r), rad, sel ? S(2) : 1, sel ? C_ACCENT : 0x2e343d);
-    int d = maxi(2, (int)(fminf(it->sx, it->sy) * ppu * 0.62f));
-    for (int i = 0; i < it->n; i++) {
+  int dot = maxi(S(1.5f), 1);
+  for (int j = 20; j < CH; j += 20) for (int i = 20; i < CW; i += 20) blend(c.left + (int)(i * ppu) - dot / 2, c.top + (int)(j * ppu) - dot / 2, dot, dot, 0xffffff, 48);
+  // The selected device's LEDs go on top with a dark rim: lights at one spot always share a color, so they would merge.
+  for (int pass = 0; pass < 6; pass++) for (int q = 0; q < n; q++) {
+    Item *it = &G.net.items[q]; if (it->hidden || (pass >= 3 && (pass > 3) != (q == G.sel))) continue;
+    RECT r = item_px(it); int rad = mini(S(8), mini(rw(r), rh(r)) / 2);
+    if (pass == 0) shade(r, rad);
+    else if (pass == 1) rshape(r.left, r.top, rw(r), rh(r), rad, S(1), 0xffffff, q == hot ? 150 : 44);
+    else for (int i = 0, d = maxi(2, (int)(fminf(it->sx, it->sy) * ppu * 0.62f)); i < it->n; i++) {
       float x, y; led_pos(it, i, &x, &y);
-      led(c.left + (int)(x * ppu), c.top + (int)(y * ppu), d, it->col[i]);
+      led(c.left + (int)(x * ppu), c.top + (int)(y * ppu), pass == 4 ? d + 2 * S(1) : d, pass == 4 ? 0x0a0a0a : it->col[i], pass == 2);
     }
-    RECT l = label_rect(it, r);
-    rrect(l.left, l.top, rw(l), rh(l), rh(l) / 2, sel ? C_ACCENT : 0x0b0d11);   // opaque: animation frames replay its text pixels
-    if (sel) { int hd = S(12), hx = r.right - S(4) - hd / 2, hy = r.bottom - S(4) - hd / 2; rrect(hx, hy, hd, hd, hd / 2, 0xffffff); rrect(hx + S(3), hy + S(3), hd - S(6), hd - S(6), hd, C_ACCENT); }
+  }
+  for (int q = 0; q < n; q++) if (G.net.items[q].shown && q != G.sel && q != hot) paint_label(&G.net.items[q], 0);
+  if (hot >= 0 && hot != G.sel && !G.net.items[hot].hidden) paint_label(&G.net.items[hot], 0);
+  if (G.sel >= 0 && !G.net.items[G.sel].hidden) {
+    RECT r = item_px(&G.net.items[G.sel]); int rad = mini(S(8), mini(rw(r), rh(r)) / 2) + S(2);
+    InflateRect(&r, S(2), S(2));   // around the device, not over its LEDs
+    rshape(r.left, r.top, rw(r), rh(r), rad, S(2), 0xffffff, 256);
+    disc(r.right - S(3), r.bottom - S(3), S(14), 0x111111); disc(r.right - S(3), r.bottom - S(3), S(10), 0xffffff);   // resize handle
+    paint_label(&G.net.items[G.sel], 1);
   }
   round_corners(c, S(12), C_BG);
-  rring(c.left - 1, c.top - 1, cw + 2, ch + 2, S(12) + 1, 1, C_BORDER);
-}
-static void paint_canvas_text(void) {
-  RECT c = G.canvas;
-  for (int k = 0; k < G.net.nitems; k++) {
-    Item *it = &G.net.items[k]; RECT l = label_rect(it, item_px(it));
-    if (it->hidden) continue;
-    txt(G.f_small, k == G.sel ? 0xffffff : C_TEXT, l.left + S(9), l.top, rw(l) - S(18), rh(l), it->name, DT_END_ELLIPSIS);
-  }
-  if (!G.net.nitems)
-    txt(G.f_ui, C_DIM, c.left, c.top, rw(c), rh(c),
-        G.connecting || G.net.s != INVALID_SOCKET ? L"Looking for devices\x2026" : L"Start OpenRGB with its SDK server enabled (port 6742) and devices appear here", DT_CENTER);
+  if (!n)
+    txtr(G.f_ui, C_TEXT, c, G.connecting || G.net.s != INVALID_SOCKET ? L"Looking for devices\x2026" : L"No devices yet. Start OpenRGB with its SDK server on (port 6742).", DT_CENTER);
 }
 
-// Labels never change between full repaints, so animation frames copy their pixels back instead of re-running GDI text.
-static void cache_labels(void) {
-  for (int k = 0; k < G.net.nitems; k++) {
-    Item *it = &G.net.items[k]; RECT l = label_rect(it, item_px(it)); int w = rw(l), h = rh(l);
-    free(it->lpx); it->lpx = NULL;
-    if (it->hidden || l.left < 0 || l.top < 0 || l.right > PW || l.bottom > PH || !(it->lpx = malloc(4u * w * h))) continue;
-    for (int y = 0; y < h; y++) memcpy(it->lpx + y * w, P + (l.top + y) * PW + l.left, 4u * w);
-    it->lr = l;
+static void slider(RECT r, float k, int id) {
+  int cy = (r.top + r.bottom) / 2 + S(1), w = rw(r), kx = r.left + (int)(w * k), hot = G.hover == id || G.slider == id;
+  rrect(r.left, cy - S(2), w, S(4), S(2), C_LINE);
+  rrect(r.left, cy - S(2), maxi(kx - r.left, S(4)), S(4), S(2), hot ? 0xffffff : 0xc8c8c8);
+  disc(kx, cy, S(hot ? 16 : 14), 0xffffff);
+}
+static void button(RECT r, int id, const wchar_t *icon, const wchar_t *label) {
+  int tw = label ? text_w(G.f_ui, label) : 0, iw = S(16), x = r.left + (rw(r) - iw - (label ? S(8) + tw : 0)) / 2;
+  rrect(r.left, r.top, rw(r), rh(r), S(8), G.hover == id ? C_HOT : C_RAISE);
+  txt(G.f_icon, C_TEXT, x, r.top, iw, rh(r), icon, DT_CENTER | DT_NOCLIP);
+  if (label) txt(G.f_ui, C_TEXT, x + iw + S(8), r.top, tw, rh(r), label, DT_NOCLIP);
+}
+static void setting(RECT r, float k, int id, const wchar_t *label, const wchar_t *value) {   // label, slider r, value
+  int x = G.panel.left + S(20), w = rw(G.panel) - S(40);
+  txt(G.f_ui, C_TEXT, x, r.top, w, rh(r), label, 0); txt(G.f_ui, C_DIM, x, r.top, w, rh(r), value, DT_RIGHT);
+  slider(r, k, id);
+}
+static uint32_t thumb(int i, float u, float v) {   // a still of effect i; what changes over time is laid out left to right
+  switch (i) {
+  case 0: return G.c1;
+  case 1: return hue(u * 0.8f + v * 0.4f);
+  case 2: return mix(G.c1, G.c2, clampf((0.5f - u) / 0.08f + 0.5f, 0, 1));
+  case 3: return dim(G.c1, 0.5f - 0.5f * cosf(u * 6.2832f));
+  default: return hue(floorf(u * 5) / 5);
   }
 }
-static void restore_labels(void) {
-  if (!G.net.nitems) { paint_canvas_text(); return; }
-  for (int k = 0; k < G.net.nitems; k++) {
-    Item *it = &G.net.items[k]; RECT l = it->lr; int w = rw(l);
-    if (it->lpx) for (int y = l.top; y < l.bottom; y++) {   // inside the pill only: its corners show the live canvas
-      int i = (int)inset(y - l.top, rh(l), rh(l) / 2) + 1;
-      if (2 * i < w) memcpy(P + y * PW + l.left + i, it->lpx + (y - l.top) * w + i, 4u * (w - 2 * i));
-    }
-  }
-}
-
-static void slider(RECT r, float k, int hot) {
-  int cy = (r.top + r.bottom) / 2, w = rw(r), kx = r.left + (int)(w * k), d = S(hot ? 16 : 14);
-  rrect(r.left, cy - S(2), w, S(4), S(2), C_RAISE);
-  rrect(r.left, cy - S(2), maxi(kx - r.left, S(4)), S(4), S(2), C_ACCENT);
-  rrect(kx - d / 2, cy - d / 2, d, d, d / 2, C_TEXT);
-}
-static void button(RECT r, int hot, int on) { rrect(r.left, r.top, rw(r), rh(r), S(6), on ? 0x283350 : hot ? 0x22272f : C_HOVER); }
 
 static const uint32_t PRESET[8] = {0xff2d55, 0xff9500, 0xffd60a, 0x30d158, 0x00e5ff, 0x0a84ff, 0xbf5af2, 0xffffff};
 static uint32_t *pick_target(void) { return G.pick == 1 ? &G.c1 : &G.c2; }
@@ -799,119 +862,123 @@ static void pick_sync(void) {  // HSV from the color being edited; grey keeps th
   G.pv = mx; G.ps = mx > 0 ? d / mx : 0;
   if (d > 0) G.ph = fr((mx == r ? (g - b) / d : mx == g ? 2 + (b - r) / d : 4 + (r - g) / d) / 6.f);
 }
+static void knob(int x, int y, uint32_t c) { disc(x, y, S(18), 0x111111); disc(x, y, S(16), 0xffffff); disc(x, y, S(10), c); }
+static void ring_gap(RECT r, uint32_t c, uint32_t bg) {   // ring with a gap inside it, so it reads on a tile of any color
+  rshape(r.left, r.top, rw(r), rh(r), S(8), S(4), bg, 256); rshape(r.left, r.top, rw(r), rh(r), S(8), S(2), c, 256);
+}
 static void paint_picker(void) {
-  RECT p = G.pop, s = G.svr, u = G.hur; uint32_t cur = *pick_target(), hc = hue(G.ph);
-  for (int i = 1; i <= 4; i++) rrecta(p.left - i, p.top - i + S(4), rw(p) + 2 * i, rh(p) + 2 * i, S(12) + i, 0, 26);   // soft shadow
-  rrect(p.left, p.top, rw(p), rh(p), S(12), C_BORDER);
-  rrect(p.left + 1, p.top + 1, rw(p) - 2, rh(p) - 2, S(11), C_RAISE);
+  RECT p = G.pop, s = G.svr, u = G.hur; uint32_t cur = *pick_target(), hc = hue(G.ph); wchar_t b[32];
+  for (int i = 1; i <= 6; i++) rshape(p.left - i, p.top - i + S(4), rw(p) + 2 * i, rh(p) + 2 * i, S(12) + i, 0, 0, 22);   // soft shadow
+  rrect(p.left, p.top, rw(p), rh(p), S(12), C_RAISE);
+  rshape(p.left, p.top, rw(p), rh(p), S(12), S(1), 0xffffff, 32);
   for (int y = 0; y < rh(s); y++) {   // saturation left to right, value top to bottom
     float v = 1.f - (float)y / maxi(rh(s) - 1, 1); uint32_t *row = P + (s.top + y) * PW + s.left;
     for (int x = 0; x < rw(s); x++) row[x] = dim(mix(hc, 0xffffff, (float)x / maxi(rw(s) - 1, 1)), v);
   }
   round_corners(s, S(6), C_RAISE);
-  int d = S(16), kx = s.left + (int)(G.ps * (rw(s) - 1)), ky = s.top + (int)((1 - G.pv) * (rh(s) - 1));
-  rrect(kx - d / 2, ky - d / 2, d, d, d / 2, 0xffffff); rrect(kx - d / 2 + S(3), ky - d / 2 + S(3), d - S(6), d - S(6), d, cur);
+  knob(s.left + (int)(G.ps * (rw(s) - 1)), s.top + (int)((1 - G.pv) * (rh(s) - 1)), cur);
   for (int x = 0; x < rw(u); x++) fill(u.left + x, u.top, 1, rh(u), hue((float)x / rw(u)));
   round_corners(u, rh(u) / 2, C_RAISE);
-  kx = u.left + (int)(G.ph * (rw(u) - 1)); int ky2 = (u.top + u.bottom) / 2;
-  rrect(kx - d / 2, ky2 - d / 2, d, d, d / 2, 0xffffff); rrect(kx - d / 2 + S(3), ky2 - d / 2 + S(3), d - S(6), d - S(6), d, hc);
+  knob(u.left + (int)(G.ph * (rw(u) - 1)), (u.top + u.bottom) / 2, hc);
   for (int i = 0; i < 8; i++) {
-    RECT r = G.pre[i];
-    if (PRESET[i] == cur) rring(r.left - S(3), r.top - S(3), rw(r) + S(6), rh(r) + S(6), S(9), S(2), 0xffffff);
-    rrect(r.left, r.top, rw(r), rh(r), S(6), PRESET[i]);
+    RECT r = G.pre[i]; int on = PRESET[i] == cur;
+    rrect(r.left, r.top, rw(r), rh(r), S(8), PRESET[i]);
+    if (on || G.hover == 610 + i) ring_gap(r, on ? 0xffffff : C_DIM, C_RAISE);
   }
-  rrect(G.hexr.right - S(20), G.hexr.top + S(2), S(20), rh(G.hexr) - S(4), S(4), cur);
-}
-static void paint_picker_text(void) {
-  wchar_t b[32]; swprintf(b, 32, L"#%06X", *pick_target());
-  txt(G.f_ui, C_TEXT, G.hexr.left, G.hexr.top, S(100), rh(G.hexr), b, 0);
-  txt(G.f_small, C_DIM, G.hexr.left, G.hexr.top, rw(G.hexr) - S(28), rh(G.hexr), G.pick == 1 ? L"Color 1" : L"Color 2", DT_RIGHT);
+  swprintf(b, 32, L"#%06X", cur);
+  txtr(G.f_ui, C_TEXT, G.hexr, b, 0);
+  txtr(G.f_small, C_DIM, G.hexr, G.pick == 1 ? L"Color 1" : L"Color 2", DT_RIGHT);
 }
 
-static void paint_all(void) {
-  fill(0, 0, PW, PH, C_BG);
-  fill(0, G.top.bottom - 1, PW, 1, C_BORDER);
-  uint32_t logo[4] = {0xff4d6d, 0x6b8cff, 0x3ddc97, 0xffc14d};   // 2x2 "LED" mark
-  for (int i = 0; i < 4; i++) rrect(S(20) + (i & 1) * S(10), S(16) + (i >> 1) * S(10), S(8), S(8), S(2), logo[i]);
-  int on = G.net.s != INVALID_SOCKET;
-  rrect(G.panel.left - S(22), S(22), S(8), S(8), S(4), on ? 0x3ddc84 : G.connecting ? 0xffb020 : 0xff5c5c);
-  fill(G.panel.left, G.panel.top, rw(G.panel), rh(G.panel), C_PANEL);
-  fill(G.panel.left, G.panel.top, 1, rh(G.panel), C_BORDER);
-  button(G.savebtn, G.hover == 700, 0); button(G.loadbtn, G.hover == 701, 0);
+static void paint_panel(void) {
+  RECT p = G.panel; wchar_t b[160]; int x = p.left + S(20), w = rw(p) - S(40);
+  rrect(p.left, p.top, rw(p), rh(p), S(12), C_PANEL);
+  txt(G.f_title, C_TEXT, x, G.y_cap_fx, w, S(20), L"Effect", 0);
   for (int i = 0; i < NFX; i++) {
-    RECT r = G.fxr[i];
-    if (i == G.effect) { rrect(r.left, r.top, rw(r), rh(r), S(6), C_RAISE); rrect(r.left + S(6), r.top + S(9), S(3), rh(r) - S(18), S(1), C_ACCENT); }
-    else if (G.hover == 100 + i) rrect(r.left, r.top, rw(r), rh(r), S(6), C_HOVER);
+    RECT r = G.fxr[i], t = {r.left, r.top, r.right, r.top + S(44)}; int on = i == G.effect, hot = G.hover == 100 + i;
+    for (int yy = 0; yy < rh(t); yy++) for (int xx = 0; xx < rw(t); xx++) P[(t.top + yy) * PW + t.left + xx] = thumb(i, (float)xx / rw(t), (float)yy / rh(t));
+    round_corners(t, S(8), C_PANEL);
+    if (on || hot) ring_gap(t, on ? 0xffffff : C_DIM, C_PANEL);
+    txt(G.f_cap, on || hot ? C_TEXT : C_DIM, r.left - S(4), t.bottom + S(4), rw(r) + S(8), S(16), FX_NAME[i], DT_CENTER);
   }
-  slider(G.spd, (G.speed - 0.1f) / 2.9f, G.hover == 200 || G.slider == 200);
-  slider(G.brt, G.bright, G.hover == 201 || G.slider == 201);
-  slider(G.fpsr, (G.fps - 10) / 134.f, G.hover == 203 || G.slider == 203);
-  RECT sw[2] = {G.sw1, G.sw2}; uint32_t sc[2] = {G.c1, G.c2};
-  for (int i = 0; i < 2; i++) {
-    RECT r = sw[i]; rrect(r.left, r.top, rw(r), rh(r), S(6), G.pick == i + 1 ? C_ACCENT : G.hover == 300 + i ? 0x59606c : C_BORDER);
-    rrect(r.left + S(2), r.top + S(2), rw(r) - S(4), rh(r) - S(4), S(5), sc[i]);
+  int any = uses_color(0);
+  txtr(G.f_ui, any ? C_TEXT : C_OFF, G.colr, uses_color(1) ? L"Colors" : L"Color", 0);
+  if (!any) txtr(G.f_ui, C_OFF, G.colr, L"Full spectrum", DT_RIGHT);
+  for (int i = 0; i < 2; i++) if (uses_color(i)) {
+    RECT r = i ? G.sw2 : swatch1(); int open = G.pick == i + 1;
+    for (int xx = 0; xx < rw(r); xx++) fill(r.left + xx, r.top, 1, rh(r), i ? G.c2 : G.rainbow ? hue((float)xx / rw(r)) : G.c1);   // rainbow replaces color 1
+    round_corners(r, S(6), C_PANEL);
+    rshape(r.left, r.top, rw(r), rh(r), S(6), S(open ? 2 : 1), 0xffffff, open ? 256 : G.hover == 300 + i ? 150 : 44);
   }
-  if (G.rainbow)   // color 1 is replaced by a cycling hue: show it as a spectrum
-    for (int x = S(4); x < rw(G.sw1) - S(4); x++) fill(G.sw1.left + x, G.sw1.top + S(4), 1, rh(G.sw1) - S(8), hue((float)x / rw(G.sw1)));
-  button(G.rbw, G.hover == 302, G.rainbow);
-  for (int r = 0; r < list_rows() && G.list_first + r < G.net.nitems; r++) {
-    int i = G.list_first + r, y = G.list.top + r * G.row_h;
-    if (i == G.sel) { rrect(G.list.left, y, rw(G.list), G.row_h - S(2), S(6), C_RAISE); rrect(G.list.left + S(6), y + S(9), S(3), G.row_h - S(20), S(1), C_ACCENT); }
-    else if (G.hover == 1000 + i) rrect(G.list.left, y, rw(G.list), G.row_h - S(2), S(6), C_HOVER);
+  txtr(G.f_ui, any ? C_TEXT : C_OFF, G.rbw, L"Rainbow", 0);
+  int on = G.rainbow && any, sx = G.rbw.right - S(36), sy = (G.rbw.top + G.rbw.bottom) / 2 - S(10);
+  rrect(sx, sy, S(36), S(20), S(10), on ? 0xffffff : G.hover == 302 ? 0x4a4a4a : C_LINE);
+  disc(sx + S(on ? 26 : 10), sy + S(10), S(12), on ? 0x111111 : any ? 0xc8c8c8 : C_OFF);
+  swprintf(b, 160, L"%.1f\x00d7", G.speed); setting(G.spd, (G.speed - 0.1f) / 2.9f, 200, L"Speed", b);
+  swprintf(b, 160, L"%d%%", (int)(G.bright * 100 + .5f)); setting(G.brt, G.bright, 201, L"Brightness", b);
+  swprintf(b, 160, L"%d fps", G.fps); setting(G.fpsr, (G.fps - 10) / 134.f, 203, L"Frame rate", b);
+  fill(x, G.y_cap_dev, w, S(1), C_LINE);
+  txt(G.f_title, C_TEXT, x, G.y_cap_dev + S(14), w, S(20), L"Devices", 0);
+  int rows = list_rows(), n = G.net.nitems;
+  swprintf(b, 160, L"%d", n); txt(G.f_ui, C_DIM, x, G.y_cap_dev + S(14), w, S(20), b, DT_RIGHT);
+  for (int r = 0; r < rows && G.list_first + r < n; r++) {
+    int i = G.list_first + r, y = G.list.top + r * G.row_h, h = G.row_h - S(2); Item *it = &G.net.items[i];
+    if (i == G.sel || i == hot_item()) rrect(G.list.left, y, rw(G.list), h, S(6), i == G.sel ? C_HOT : C_RAISE);
+    if (it->hidden) txt(G.f_icon, C_DIM, x, y, w, h, IC_HIDE, DT_RIGHT);
+    else { swprintf(b, 160, L"%d", it->n); txt(G.f_small, C_DIM, x, y, w, h, b, DT_RIGHT); }
+    txt(G.f_ui, it->hidden ? C_DIM : C_TEXT, x, y, w - S(40), h, it->name + it->lab, DT_END_ELLIPSIS);
+    if (it->lab) {   // zone first, then its device: several zones of one long-named device must not look alike
+      int zw = text_w(G.f_ui, it->name + it->lab) + S(8); swprintf(b, 160, L"%.*ls", it->lab - 2, it->name);
+      if (zw < w - S(60)) txt(G.f_small, it->hidden ? C_OFF : C_DIM, x + zw, y, w - S(40) - zw, h, b, DT_END_ELLIPSIS);
+    }
   }
-  if (G.sel >= 0) {
-    button(G.rotbtn, G.hover == 400, 0);
-    button(G.hidebtn, G.hover == 403, 0);
-    if (resizable()) { button(G.minus, G.hover == 401, 0); button(G.plus, G.hover == 402, 0); }
+  if (n > rows) {   // scroll position
+    int H = rows * G.row_h, th = maxi(H * rows / n, S(20));
+    rrect(p.right - S(7), G.list.top + (H - th) * G.list_first / (n - rows), S(3), th, S(1), 0x555555);
   }
-  paint_canvas();
-  // ---- text (GDI) after all pixel work
-  txt(G.f_title, C_TEXT, S(50), 0, S(200), G.top.bottom, L"Canvas LED", 0);
-  txt(G.f_ui, C_TEXT, G.savebtn.left, G.savebtn.top, rw(G.savebtn), rh(G.savebtn), L"Save layout", DT_CENTER);
-  txt(G.f_ui, C_TEXT, G.loadbtn.left, G.loadbtn.top, rw(G.loadbtn), rh(G.loadbtn), L"Load layout", DT_CENTER);
-  wchar_t b[160];
+}
+static void paint_all(void) {
+  for (int k = 0; k < G.net.nitems; k++) if (!G.net.items[k].lm) label_mask(&G.net.items[k]);
+  place_labels();
+  fill(0, 0, PW, PH, C_BG);
+  wchar_t b[160]; int on = G.net.s != INVALID_SOCKET;
+  disc(G.top.left + S(5), (G.top.top + G.top.bottom) / 2, S(8), on ? 0x3ddc84 : G.connecting ? 0xffb020 : 0xff5c5c);
   if (on) swprintf(b, 160, L"OpenRGB \x00b7 %d device%ls", G.nctrl_seen, G.nctrl_seen == 1 ? L"" : L"s");
   else swprintf(b, 160, G.connecting ? L"Connecting to OpenRGB\x2026" : L"OpenRGB offline \x00b7 retrying");
-  txt(G.f_ui, C_DIM, S(240), 0, G.panel.left - S(30) - S(240), G.top.bottom, b, DT_RIGHT);
-  txt(G.f_cap, C_DIM, G.fxr[0].left, G.y_cap_fx, S(200), S(20), L"EFFECT", 0);
-  for (int i = 0; i < NFX; i++) txt(G.f_ui, i == G.effect ? C_TEXT : 0xb4bac5, G.fxr[i].left + S(18), G.fxr[i].top, rw(G.fxr[i]), rh(G.fxr[i]), FX_NAME[i], 0);
-  txt(G.f_ui, C_TEXT, G.spd.left, G.y_spd, S(120), S(20), L"Speed", 0);
-  swprintf(b, 160, L"%.1f\x00d7", G.speed); txt(G.f_ui, C_DIM, G.spd.left, G.y_spd, rw(G.spd), S(20), b, DT_RIGHT);
-  txt(G.f_ui, C_TEXT, G.brt.left, G.y_brt, S(120), S(20), L"Brightness", 0);
-  swprintf(b, 160, L"%d%%", (int)(G.bright * 100 + .5f)); txt(G.f_ui, C_DIM, G.brt.left, G.y_brt, rw(G.brt), S(20), b, DT_RIGHT);
-  txt(G.f_ui, C_TEXT, G.fpsr.left, G.y_fps, S(120), S(20), L"Frame rate", 0);
-  swprintf(b, 160, L"%d fps", G.fps); txt(G.f_ui, C_DIM, G.fpsr.left, G.y_fps, rw(G.fpsr), S(20), b, DT_RIGHT);
-  txt(G.f_ui, C_TEXT, G.sw1.left, G.y_col, S(120), S(20), L"Colors", 0);
-  txt(G.f_small, G.rainbow ? C_TEXT : C_DIM, G.rbw.left, G.rbw.top, rw(G.rbw), rh(G.rbw), L"Rainbow", DT_CENTER);
-  swprintf(b, 160, L"DEVICES  %d", G.net.nitems); txt(G.f_cap, C_DIM, G.fxr[0].left, G.y_cap_dev, S(200), S(20), b, 0);
-  for (int r = 0; r < list_rows() && G.list_first + r < G.net.nitems; r++) {
-    int i = G.list_first + r, y = G.list.top + r * G.row_h; Item *it = &G.net.items[i];
-    if (it->hidden) wcscpy(b, L"hidden"); else swprintf(b, 160, L"%d", it->n);
-    txt(G.f_small, C_DIM, G.list.left, y, rw(G.list) - S(12), G.row_h - S(2), b, DT_RIGHT);
-    txt(G.f_ui, it->hidden ? C_DIM : i == G.sel ? C_TEXT : 0xc4c9d2, G.list.left + S(18), y, rw(G.list) - S(70), G.row_h - S(2), it->name, DT_END_ELLIPSIS);
-  }
-  if (G.list_first + list_rows() < G.net.nitems)
-    txt(G.f_small, C_DIM, G.list.left, G.list.bottom - S(4), rw(G.list), S(14), L"scroll for more", DT_CENTER);
+  txt(G.f_ui, C_DIM, G.top.left + S(18), G.top.top, G.loadbtn.left - G.top.left - S(26), rh(G.top), b, DT_END_ELLIPSIS);
+  button(G.loadbtn, 701, IC_OPEN, L"Load"); button(G.savebtn, 700, IC_SAVE, L"Save");
+  paint_panel();
+  paint_canvas();
   if (G.sel >= 0) {
-    Item *it = &G.net.items[G.sel];
-    int tx = G.canvas.left, tw = (resizable() ? G.minus.left : G.hidebtn.left) - S(16) - tx;
-    swprintf(b, 160, L"%d LEDs \x00b7 scale %.1f \x00d7 %.1f \x00b7 %d\x00b0", it->n, it->sx, it->sy, it->rot * 90);
-    txt(G.f_title, C_TEXT, tx, G.info.top, tw, rh(G.info) / 2 + S(4), it->name, DT_END_ELLIPSIS | DT_BOTTOM);
-    txt(G.f_small, C_DIM, tx, G.info.top + rh(G.info) / 2 + S(2), tw, S(16), b, 0);
-    txt(G.f_ui, C_TEXT, G.rotbtn.left, G.rotbtn.top, rw(G.rotbtn), rh(G.rotbtn), L"Rotate", DT_CENTER);
-    txt(G.f_ui, C_TEXT, G.hidebtn.left, G.hidebtn.top, rw(G.hidebtn), rh(G.hidebtn), it->hidden ? L"Show" : L"Hide", DT_CENTER);
-    if (resizable()) {
-      txt(G.f_title, C_TEXT, G.minus.left, G.minus.top, rw(G.minus), rh(G.minus), L"\x2212", DT_CENTER);
-      txt(G.f_title, C_TEXT, G.plus.left, G.plus.top, rw(G.plus), rh(G.plus), L"+", DT_CENTER);
+    Item *it = &G.net.items[G.sel]; int rs = resizable(), tw = (rs ? G.minus.left : G.rotbtn.left) - S(16) - G.info.left;
+    txt(G.f_title, C_TEXT, G.info.left, G.info.top, tw, S(21), it->name, DT_END_ELLIPSIS);
+    swprintf(b, 160, L"%d LED%ls \x00b7 scale %.1f \x00d7 %.1f \x00b7 %d\x00b0", it->n, it->n == 1 ? L"" : L"s", it->sx, it->sy, it->rot * 90);
+    txt(G.f_small, C_DIM, G.info.left, G.info.top + S(21), tw, S(18), b, DT_END_ELLIPSIS);
+    button(G.rotbtn, 400, IC_ROTATE, L"Rotate"); button(G.hidebtn, 403, it->hidden ? IC_SHOW : IC_HIDE, it->hidden ? L"Show" : L"Hide");
+    if (rs) {   // strip length: [ - | 42 LEDs | + ]
+      rrect(G.minus.left, G.minus.top, G.plus.right - G.minus.left, rh(G.minus), S(8), C_RAISE);
+      button(G.minus, 401, IC_MINUS, NULL); button(G.plus, 402, IC_PLUS, NULL);
+      swprintf(b, 160, L"%d LEDs", it->n); txt(G.f_ui, C_TEXT, G.minus.right, G.minus.top, G.plus.left - G.minus.right, rh(G.minus), b, DT_CENTER);
     }
-  } else
-    txt(G.f_small, C_DIM, G.canvas.left, G.info.top, rw(G.canvas), rh(G.info),
-        L"Drag to move \x00b7 Drag corner or scroll to resize \x00b7 R rotates \x00b7 H hides \x00b7 Arrows nudge \x00b7 +/\x2212 strip length \x00b7 Ctrl+Z undo", 0);
-  paint_canvas_text();
-  if (G.pick) { GdiFlush(); paint_picker(); paint_picker_text(); }   // last: it sits over the panel's text
+  } else if (G.net.nitems)
+    txt(G.f_small, C_DIM, G.info.left, G.info.top, rw(G.info), S(20), L"Drag to move \x00b7 Scroll to resize \x00b7 R to rotate \x00b7 H to hide \x00b7 Ctrl+Z to undo", DT_END_ELLIPSIS);
+  if (G.pick) paint_picker();   // last: it sits over the panel
 }
 
 // ---------------------------------------------------------------- input
+static int under(int k, POINT p) { RECT r = item_px(&G.net.items[k]); return !G.net.items[k].hidden && PtInRect(&r, p); }
+static int item_at(POINT p) {   // the selected device if it is under the pointer, else the one with the nearest LED
+  float best = 1e9f, ppu = rw(G.canvas) / CW; int at = -1;
+  if (G.sel >= 0 && under(G.sel, p)) return G.sel;
+  for (int k = 0; k < G.net.nitems; k++) if (under(k, p)) {
+    if (at < 0) at = k;   // a zone with no LEDs can still be picked
+    for (int i = 0; i < G.net.items[k].n; i++) {
+      float x, y; led_pos(&G.net.items[k], i, &x, &y); x = G.canvas.left + x * ppu - p.x; y = G.canvas.top + y * ppu - p.y;
+      if (x * x + y * y < best) { best = x * x + y * y; at = k; }
+    }
+  }
+  return at;
+}
 static int hit(int x, int y) {
   POINT p = {x, y};
   if (G.pick) {   // the open popover sits on top of everything under it
@@ -928,17 +995,18 @@ static int hit(int x, int y) {
   if (PtInRect(&s1, p)) return 200;
   if (PtInRect(&s2, p)) return 201;
   if (PtInRect(&s3, p)) return 203;
-  if (PtInRect(&G.sw1, p)) return 300;
-  if (PtInRect(&G.sw2, p)) return 301;
-  if (PtInRect(&G.rbw, p)) return 302;
+  RECT s0 = swatch1();
+  if (uses_color(0) && PtInRect(&s0, p)) return 300;
+  if (uses_color(1) && PtInRect(&G.sw2, p)) return 301;
+  if (uses_color(0) && PtInRect(&G.rbw, p)) return 302;
   if (G.sel >= 0 && PtInRect(&G.rotbtn, p)) return 400;
   if (G.sel >= 0 && PtInRect(&G.hidebtn, p)) return 403;
   if (resizable() && PtInRect(&G.minus, p)) return 401;
   if (resizable() && PtInRect(&G.plus, p)) return 402;
   if (PtInRect(&G.list, p)) { int i = G.list_first + (y - G.list.top) / G.row_h; return i < G.net.nitems ? 1000 + i : 0; }
   if (G.sel >= 0 && !G.net.items[G.sel].hidden) { RECT hr = handle_px(item_px(&G.net.items[G.sel])); if (PtInRect(&hr, p)) return 500; }
-  for (int k = G.net.nitems - 1; k >= 0; k--) { RECT r = item_px(&G.net.items[k]); if (!G.net.items[k].hidden && PtInRect(&r, p)) return 2000 + k; }
-  return PtInRect(&G.canvas, p) ? 1 : 0;
+  int k = item_at(p);
+  return k >= 0 ? 2000 + k : PtInRect(&G.canvas, p) ? 1 : 0;
 }
 static void redraw(void) { G.full = 1; InvalidateRect(G.hwnd, NULL, FALSE); }
 static void set_slider(int id, int x) {
@@ -981,14 +1049,24 @@ static void transform(Item *it, int rot, float k) {  // rotate/scale about the i
   isize(it, &w1, &h1); it->x += (w0 - w1) / 2; it->y += (h0 - h1) / 2;
   clamp_item(it); mark_dirty();
 }
+static HFONT font(float px, int weight, const wchar_t *face, const wchar_t *older) {   // older: the face to use before Windows 11
+  for (int i = 0;; i++) {
+    wchar_t got[LF_FACESIZE]; HFONT f = CreateFontW(-S(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, i ? older : face);
+    SelectObject(G.mdc, f); GetTextFaceW(G.mdc, LF_FACESIZE, got);   // GDI substitutes a missing face silently
+    if (i || !_wcsicmp(got, face)) return f;
+    SelectObject(G.mdc, GetStockObject(SYSTEM_FONT)); DeleteObject(f);
+  }
+}
 static void make_fonts(void) {
-  HFONT *f[4] = {&G.f_ui, &G.f_small, &G.f_title, &G.f_cap};
-  for (int i = 0; i < 4; i++) if (*f[i]) DeleteObject(*f[i]);
-  for (int k = 0; k < G.net.nitems; k++) G.net.items[k].label_w = 0;
-  G.f_ui = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-  G.f_small = CreateFontW(-S(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-  G.f_title = CreateFontW(-S(15), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-  G.f_cap = CreateFontW(-S(11), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+  HFONT *f[5] = {&G.f_ui, &G.f_small, &G.f_title, &G.f_cap, &G.f_icon};
+  SelectObject(G.mdc, GetStockObject(SYSTEM_FONT));
+  for (int i = 0; i < 5; i++) if (*f[i]) DeleteObject(*f[i]);
+  for (int k = 0; k < G.net.nitems; k++) { free(G.net.items[k].lm); G.net.items[k].lm = NULL; }
+  G.f_ui = font(14, FW_NORMAL, L"Segoe UI Variable Text", L"Segoe UI");
+  G.f_small = font(12, FW_NORMAL, L"Segoe UI Variable Text", L"Segoe UI");
+  G.f_title = font(14, FW_SEMIBOLD, L"Segoe UI Variable Text Semibold", L"Segoe UI");
+  G.f_cap = font(11, FW_NORMAL, L"Segoe UI Variable Small", L"Segoe UI");
+  G.f_icon = font(16, FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
 }
 static void make_buffer(int w, int h) {
   BITMAPINFO bi = {0}; void *bits;
@@ -1027,6 +1105,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       set_attr(hwnd, 20, &dark, sizeof dark);                 // DWMWA_USE_IMMERSIVE_DARK_MODE
       set_attr(hwnd, 35, &cap, sizeof cap);                   // DWMWA_CAPTION_COLOR (Win11)
     }
+    HMODULE ux = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    int (WINAPI *app_mode)(int) = ux ? (void *)GetProcAddress(ux, MAKEINTRESOURCEA(135)) : NULL;
+    if (app_mode) app_mode(1);                                // SetPreferredAppMode(AllowDark), ordinal only: the tray menu follows Windows' dark mode
     G.mdc = CreateCompatibleDC(NULL); SetBkMode(G.mdc, TRANSPARENT);
     make_fonts();
     NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1, NIF_ICON | NIF_MESSAGE | NIF_TIP, WM_TRAY, LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1))};
@@ -1050,9 +1131,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     PAINTSTRUCT ps; HDC dc = BeginPaint(hwnd, &ps);
     if (P) {
       GdiFlush();
-      if (G.full) { paint_all(); GdiFlush(); cache_labels(); G.full = 0; }
-      else { paint_canvas(); restore_labels(); }
-      GdiFlush();
+      if (G.full) { paint_all(); G.full = 0; } else paint_canvas();
       BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top, rw(ps.rcPaint), rh(ps.rcPaint), G.mdc, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
     }
     EndPaint(hwnd, &ps); return 0;
@@ -1105,7 +1184,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     else if (h == 401 || h == 402) resize_zone(&G.net.items[G.sel], (h == 401 ? -1 : 1) * (wp & MK_SHIFT ? 10 : 1));
     else if (h >= 2000) {
       Item *it = &G.net.items[h - 2000]; float ppu = rw(G.canvas) / CW;
-      G.sel = h - 2000; G.drag = 1; SetCapture(hwnd);
+      G.was_sel = G.sel == h - 2000; G.moved = 0; G.sel = h - 2000; G.drag = 1; SetCapture(hwnd);
       G.dox = (x - G.canvas.left) / ppu - it->x; G.doy = (y - G.canvas.top) / ppu - it->y;
     } else if (h >= 1000 && h < 2000) G.sel = h - 1000;
     else if (h == 1) G.sel = -1;
@@ -1125,8 +1204,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       clamp_item(it); mark_dirty(); tick_leds(); redraw();
     } else if (G.drag && G.sel >= 0) {
       Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
-      it->x = roundf((x - G.canvas.left) / ppu - G.dox);   // snap to whole canvas units
-      it->y = roundf((y - G.canvas.top) / ppu - G.doy);
+      float nx = roundf((x - G.canvas.left) / ppu - G.dox), ny = roundf((y - G.canvas.top) / ppu - G.doy);   // snap to whole canvas units
+      if (!G.moved && fabsf(nx - it->x) < 1 && fabsf(ny - it->y) < 1) return 0;   // a click, not a drag yet
+      G.moved = 1; it->x = nx; it->y = ny;
       clamp_item(it); mark_dirty(); tick_leds(); redraw();
     } else { int h = hit(x, y); if (h != G.hover) { G.hover = h; redraw(); } }
     return 0;
@@ -1138,7 +1218,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     break;
   case WM_MOUSELEAVE: G.tracking = 0; if (G.hover) { G.hover = 0; redraw(); } return 0;
-  case WM_LBUTTONUP: if (G.drag || G.slider) { G.drag = G.slider = 0; ReleaseCapture(); redraw(); } return 0;
+  case WM_LBUTTONUP:
+    if (G.drag == 1 && G.was_sel && !G.moved) {   // clicking the selected device again steps to the next one stacked under the pointer
+      POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; int n = G.net.nitems;
+      for (int j = 1; j < n; j++) { int k = (G.sel - j + n) % n; if (under(k, p)) { G.sel = k; break; } }
+    }
+    if (G.drag || G.slider) { G.drag = G.slider = 0; ReleaseCapture(); redraw(); }
+    return 0;
   case WM_MOUSEWHEEL: {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(hwnd, &p);
     int d = GET_WHEEL_DELTA_WPARAM(wp), h = hit(p.x, p.y);
@@ -1219,7 +1305,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
   RegisterClassW(&wc);
   UINT dpi = GetDpiForSystem();
   HWND hwnd = CreateWindowExW(0, L"CanvasLED", L"Canvas LED", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                              MulDiv(1280, dpi, 96), MulDiv(800, dpi, 96), NULL, NULL, hi, NULL);
+                              MulDiv(1280, dpi, 96), MulDiv(720, dpi, 96), NULL, NULL, hi, NULL);
   if (!hwnd) return 1;
   ShowWindow(hwnd, show);
   MSG m;
