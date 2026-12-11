@@ -23,6 +23,9 @@
 #define PROTO 4             // OpenRGB protocol we speak (layout of v5+ differs)
 #define WM_NET (WM_APP + 1)
 #define WM_FRAME (WM_APP + 2)
+#define WM_TRAY (WM_APP + 3)     // tray icon callback
+#define IDM_SHOW 1
+#define IDM_EXIT 2
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
 #endif
@@ -48,6 +51,7 @@ typedef struct {
   uint32_t *col;            // current color of each LED (0xRRGGBB)
   float x, y, sx, sy;       // top-left of the rotated box in canvas units; size of one grid cell
   int rot;                  // quarter turns clockwise
+  int hidden;               // off the canvas; its LEDs are driven black
   int label_w;              // cached text width in px (0 = measure)
   uint32_t *lpx; RECT lr;   // label pixels captured after a full paint, replayed on animation frames
 } Item;
@@ -70,14 +74,15 @@ static struct {
   int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; double t; LARGE_INTEGER qpf, last;
   Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
   int sel, drag, slider, hover, list_first, full, tracking; float dox, doy;
-  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, sw1, sw2, rbw, list, rotbtn, minus, plus;
+  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus;
   int y_cap_fx, y_spd, y_brt, y_fps, y_col, y_cap_dev, row_h;
-  struct { char key[256]; float x, y, sx, sy; int rot; } saved[MAX_SAVED]; int nsaved;
+  struct { char key[256]; float x, y, sx, sy; int rot, hidden; } saved[MAX_SAVED]; int nsaved;
   Shape *shapes; int nshapes;
   int dirty; DWORD dirty_at; char sel_key[256]; volatile LONG frame_pending;
 } G;
 
 static uint32_t *P; static int PW, PH;   // back buffer pixels (0x00RRGGBB, top-down)
+static int quitting;                     // set by the tray Exit item; otherwise closing the window only hides it
 
 static int S(float v) { return (int)(v * G.s + 0.5f); }
 static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
@@ -145,7 +150,7 @@ static void default_scale(Item *it) {
 
 // ---------------------------------------------------------------- persistence
 // canvas-led.cfg, tab separated:  effect|speed|bright|c1|c2|rainbow <v>
-//   item  <x> <y> <sx> <sy> <rot> <key>
+//   item  <x> <y> <sx> <sy> <rot> [<hidden>] <key>   (hidden is absent in older files)
 //   shape <key> <name> <w> <h> <x,y x,y ...>      (LED coords in physical order)
 static int find_saved(const char *key) {
   for (int i = 0; i < G.nsaved; i++) if (!strcmp(G.saved[i].key, key)) return i;
@@ -155,7 +160,7 @@ static void remember_all(void) {
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; int i = find_saved(it->key);
     if (i < 0) { if (G.nsaved == MAX_SAVED) continue; i = G.nsaved++; strcpy(G.saved[i].key, it->key); }
-    G.saved[i].x = it->x; G.saved[i].y = it->y; G.saved[i].sx = it->sx; G.saved[i].sy = it->sy; G.saved[i].rot = it->rot;
+    G.saved[i].x = it->x; G.saved[i].y = it->y; G.saved[i].sx = it->sx; G.saved[i].sy = it->sy; G.saved[i].rot = it->rot; G.saved[i].hidden = it->hidden;
   }
 }
 static void cfg_path(wchar_t *p, const wchar_t *name) {
@@ -168,7 +173,7 @@ static void save_cfg(void) {
   FILE *f = _wfopen(tmp, L"w"); if (!f) return;
   fprintf(f, "effect\t%d\nspeed\t%.3f\nbright\t%.3f\nc1\t%06x\nc2\t%06x\nrainbow\t%d\nfps\t%d\n", G.effect, G.speed, G.bright, G.c1, G.c2, G.rainbow, G.fps);
   for (int i = 0; i < G.nsaved; i++)
-    fprintf(f, "item\t%.2f\t%.2f\t%.3f\t%.3f\t%d\t%s\n", G.saved[i].x, G.saved[i].y, G.saved[i].sx, G.saved[i].sy, G.saved[i].rot, G.saved[i].key);
+    fprintf(f, "item\t%.2f\t%.2f\t%.3f\t%.3f\t%d\t%d\t%s\n", G.saved[i].x, G.saved[i].y, G.saved[i].sx, G.saved[i].sy, G.saved[i].rot, G.saved[i].hidden, G.saved[i].key);
   for (int i = 0; i < G.nshapes; i++) {
     Shape *s = &G.shapes[i]; char nm[300];
     WideCharToMultiByte(CP_UTF8, 0, s->name, -1, nm, sizeof nm, NULL, NULL);
@@ -195,10 +200,10 @@ static void load_cfg(void) {
     else if (!strcmp(v[0], "c2")) G.c2 = strtoul(v[1], NULL, 16) & 0xffffff;
     else if (!strcmp(v[0], "rainbow")) G.rainbow = atoi(v[1]) != 0;
     else if (!strcmp(v[0], "fps")) G.fps = maxi(10, mini(atoi(v[1]), 144));
-    else if (!strcmp(v[0], "item") && n == 7 && G.nsaved < MAX_SAVED) {
+    else if (!strcmp(v[0], "item") && (n == 7 || n == 8) && G.nsaved < MAX_SAVED) {
       typeof(G.saved[0]) *s = &G.saved[G.nsaved++];
       s->x = (float)atof(v[1]); s->y = (float)atof(v[2]); s->sx = clampf((float)atof(v[3]), 0.2f, 60.f);
-      s->sy = clampf((float)atof(v[4]), 0.2f, 60.f); s->rot = atoi(v[5]) & 3; snprintf(s->key, sizeof s->key, "%s", v[6]);
+      s->sy = clampf((float)atof(v[4]), 0.2f, 60.f); s->rot = atoi(v[5]) & 3; s->hidden = n == 8 && atoi(v[6]); snprintf(s->key, sizeof s->key, "%s", v[n - 1]);
     } else if (!strcmp(v[0], "shape") && n == 6) {
       Shape *sh = realloc(G.shapes, (G.nshapes + 1) * sizeof(Shape)); if (!sh) break;
       G.shapes = sh; sh = &sh[G.nshapes]; memset(sh, 0, sizeof *sh);
@@ -424,7 +429,7 @@ static void adopt(Net *n) {
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; int i = find_saved(it->key);
     if (!strcmp(it->key, G.sel_key)) G.sel = k;
-    if (i >= 0) { it->x = G.saved[i].x; it->y = G.saved[i].y; it->sx = G.saved[i].sx; it->sy = G.saved[i].sy; it->rot = G.saved[i].rot; }
+    if (i >= 0) { it->x = G.saved[i].x; it->y = G.saved[i].y; it->sx = G.saved[i].sx; it->sy = G.saved[i].sy; it->rot = G.saved[i].rot; it->hidden = G.saved[i].hidden; }
     else {
       float w, h; isize(it, &w, &h);
       if (fx_ + w > CW - 4) { fx_ = 4; fy += rowh + 14; rowh = 0; }
@@ -462,7 +467,7 @@ static void tick_leds(void) {
     uint8_t *p = n->frame ? n->frame + n->ctrls[it->ctrl].off + 22 + 4u * it->led0 : NULL;
     for (int i = 0; i < it->n; i++) {
       float x, y; led_pos(it, i, &x, &y);
-      uint32_t c = dim(fx(clampf(x / CW, 0, 1), clampf(y / CH, 0, 1), (float)G.t), G.bright);
+      uint32_t c = it->hidden ? 0 : dim(fx(clampf(x / CW, 0, 1), clampf(y / CH, 0, 1), (float)G.t), G.bright);
       it->col[i] = c;
       if (p) { p[4 * i] = c >> 16; p[4 * i + 1] = c >> 8 & 255; p[4 * i + 2] = c & 255; p[4 * i + 3] = 0; }
     }
@@ -529,12 +534,16 @@ static void layout(void) {
   SetRect(&G.list, x - S(8), y, x + w + S(8), H - S(12)); G.row_h = S(32);
   int by = G.info.top + S(12), bh = G.info.bottom - S(12);
   SetRect(&G.rotbtn, G.info.right - S(24) - S(84), by, G.info.right - S(24), bh);
-  SetRect(&G.plus, G.rotbtn.left - S(8) - S(32), by, G.rotbtn.left - S(8), bh);
+  SetRect(&G.hidebtn, G.rotbtn.left - S(8) - S(72), by, G.rotbtn.left - S(8), bh);
+  SetRect(&G.plus, G.hidebtn.left - S(8) - S(32), by, G.hidebtn.left - S(8), bh);
   SetRect(&G.minus, G.plus.left - S(4) - S(32), by, G.plus.left - S(4), bh);
   G.full = 1;
 }
 static int list_rows(void) { return maxi(rh(G.list) / G.row_h, 1); }
 static int resizable(void) { return G.sel >= 0 && G.net.items[G.sel].lmax > G.net.items[G.sel].lmin; }
+static RECT handle_px(RECT r) {  // grab area of the resize corner; never more than the item's bottom-right quarter
+  return (RECT){maxi(r.left + rw(r) / 2, r.right - S(12)), maxi(r.top + rh(r) / 2, r.bottom - S(12)), r.right + S(6), r.bottom + S(6)};
+}
 
 static RECT label_rect(Item *it, RECT r) {  // name chip above the item (below it when upside down)
   RECT c = G.canvas;
@@ -561,6 +570,7 @@ static void paint_canvas(void) {
   for (int j = 20; j < CH; j += 20) blend(c.left, c.top + (int)(j * ppu), cw, 1, 0xffffff, 12);
   for (int k2 = 0; k2 < G.net.nitems; k2++) {
     Item *it = &G.net.items[k2]; RECT r = item_px(it); int sel = k2 == G.sel;
+    if (it->hidden) continue;
     blend(r.left, r.top, rw(r), rh(r), 0, 150);
     frame_rect(r.left, r.top, rw(r), rh(r), sel ? S(2) : 1, sel ? C_ACCENT : 0x3b424d);
     int d = maxi(2, (int)(fminf(it->sx, it->sy) * ppu * 0.7f));
@@ -571,6 +581,7 @@ static void paint_canvas(void) {
     }
     RECT l = label_rect(it, r);
     rrect(l.left, l.top, rw(l), rh(l), S(4), sel ? C_ACCENT : 0x262b33);
+    if (sel) { int hs = mini(S(10), mini(rw(r), rh(r))); fill(r.right - hs, r.bottom - hs, hs, hs, C_ACCENT); fill(r.right - hs + 2, r.bottom - hs + 2, hs - 4, hs - 4, 0xffffff); }
   }
   frame_rect(c.left - 1, c.top - 1, cw + 2, ch + 2, 1, C_BORDER);
 }
@@ -578,6 +589,7 @@ static void paint_canvas_text(void) {
   RECT c = G.canvas;
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; RECT l = label_rect(it, item_px(it));
+    if (it->hidden) continue;
     txt(G.f_small, k == G.sel ? 0xffffff : C_TEXT, l.left + S(6), l.top, rw(l) - S(12), rh(l), it->name, DT_END_ELLIPSIS);
   }
   if (!G.net.nitems)
@@ -590,7 +602,7 @@ static void cache_labels(void) {
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; RECT l = label_rect(it, item_px(it)); int w = rw(l), h = rh(l);
     free(it->lpx); it->lpx = NULL;
-    if (l.left < 0 || l.top < 0 || l.right > PW || l.bottom > PH || !(it->lpx = malloc(4u * w * h))) continue;
+    if (it->hidden || l.left < 0 || l.top < 0 || l.right > PW || l.bottom > PH || !(it->lpx = malloc(4u * w * h))) continue;
     for (int y = 0; y < h; y++) memcpy(it->lpx + y * w, P + (l.top + y) * PW + l.left, 4u * w);
     it->lr = l;
   }
@@ -640,10 +652,11 @@ static void paint_all(void) {
     int i = G.list_first + r, y = G.list.top + r * G.row_h; Item *it = &G.net.items[i];
     if (i == G.sel) { rrect(G.list.left, y, rw(G.list), G.row_h - S(2), S(6), C_RAISE); rrect(G.list.left + S(6), y + S(9), S(3), G.row_h - S(20), S(1), C_ACCENT); }
     else if (G.hover == 1000 + i) rrect(G.list.left, y, rw(G.list), G.row_h - S(2), S(6), C_HOVER);
-    rrect(G.list.left + S(16), y + (G.row_h - S(2)) / 2 - S(4), S(8), S(8), S(4), it->n ? it->col[0] : 0x3b424d);
+    rrect(G.list.left + S(16), y + (G.row_h - S(2)) / 2 - S(4), S(8), S(8), S(4), it->n && !it->hidden ? it->col[0] : 0x3b424d);
   }
   if (G.sel >= 0) {
     button(G.rotbtn, G.hover == 400, 0);
+    button(G.hidebtn, G.hover == 403, 0);
     if (resizable()) { button(G.minus, G.hover == 401, 0); button(G.plus, G.hover == 402, 0); }
   }
   paint_canvas();
@@ -666,26 +679,27 @@ static void paint_all(void) {
   swprintf(b, 160, L"DEVICES  %d", G.net.nitems); txt(G.f_cap, C_DIM, G.fxr[0].left, G.y_cap_dev, S(200), S(20), b, 0);
   for (int r = 0; r < list_rows() && G.list_first + r < G.net.nitems; r++) {
     int i = G.list_first + r, y = G.list.top + r * G.row_h; Item *it = &G.net.items[i];
-    swprintf(b, 160, L"%d", it->n);
+    if (it->hidden) wcscpy(b, L"hidden"); else swprintf(b, 160, L"%d", it->n);
     txt(G.f_small, C_DIM, G.list.left, y, rw(G.list) - S(12), G.row_h - S(2), b, DT_RIGHT);
-    txt(G.f_ui, i == G.sel ? C_TEXT : 0xc4c9d2, G.list.left + S(32), y, rw(G.list) - S(84), G.row_h - S(2), it->name, DT_END_ELLIPSIS);
+    txt(G.f_ui, it->hidden ? C_DIM : i == G.sel ? C_TEXT : 0xc4c9d2, G.list.left + S(32), y, rw(G.list) - S(84), G.row_h - S(2), it->name, DT_END_ELLIPSIS);
   }
   if (G.list_first + list_rows() < G.net.nitems)
     txt(G.f_small, C_DIM, G.list.left, G.list.bottom - S(4), rw(G.list), S(14), L"scroll for more", DT_CENTER);
   if (G.sel >= 0) {
     Item *it = &G.net.items[G.sel];
-    int tx = G.canvas.left, tw = (resizable() ? G.minus.left : G.rotbtn.left) - S(16) - tx;
+    int tx = G.canvas.left, tw = (resizable() ? G.minus.left : G.hidebtn.left) - S(16) - tx;
     swprintf(b, 160, L"%d LEDs \x00b7 scale %.1f \x00d7 %.1f \x00b7 %d\x00b0", it->n, it->sx, it->sy, it->rot * 90);
     txt(G.f_title, C_TEXT, tx, G.info.top, tw, rh(G.info) / 2 + S(4), it->name, DT_END_ELLIPSIS | DT_BOTTOM);
     txt(G.f_small, C_DIM, tx, G.info.top + rh(G.info) / 2 + S(2), tw, S(16), b, 0);
     txt(G.f_ui, C_TEXT, G.rotbtn.left, G.rotbtn.top, rw(G.rotbtn), rh(G.rotbtn), L"Rotate", DT_CENTER);
+    txt(G.f_ui, C_TEXT, G.hidebtn.left, G.hidebtn.top, rw(G.hidebtn), rh(G.hidebtn), it->hidden ? L"Show" : L"Hide", DT_CENTER);
     if (resizable()) {
       txt(G.f_title, C_TEXT, G.minus.left, G.minus.top, rw(G.minus), rh(G.minus), L"\x2212", DT_CENTER);
       txt(G.f_title, C_TEXT, G.plus.left, G.plus.top, rw(G.plus), rh(G.plus), L"+", DT_CENTER);
     }
   } else
     txt(G.f_small, C_DIM, G.canvas.left, G.info.top, rw(G.canvas), rh(G.info),
-        L"Drag to move \x00b7 Scroll to resize \x00b7 R rotates \x00b7 Arrows nudge \x00b7 +/\x2212 sets strip length", 0);
+        L"Drag to move \x00b7 Drag corner or scroll to resize \x00b7 R rotates \x00b7 H hides \x00b7 Arrows nudge \x00b7 +/\x2212 strip length", 0);
   paint_canvas_text();
 }
 
@@ -701,10 +715,12 @@ static int hit(int x, int y) {
   if (PtInRect(&G.sw2, p)) return 301;
   if (PtInRect(&G.rbw, p)) return 302;
   if (G.sel >= 0 && PtInRect(&G.rotbtn, p)) return 400;
+  if (G.sel >= 0 && PtInRect(&G.hidebtn, p)) return 403;
   if (resizable() && PtInRect(&G.minus, p)) return 401;
   if (resizable() && PtInRect(&G.plus, p)) return 402;
   if (PtInRect(&G.list, p)) { int i = G.list_first + (y - G.list.top) / G.row_h; return i < G.net.nitems ? 1000 + i : 0; }
-  for (int k = G.net.nitems - 1; k >= 0; k--) { RECT r = item_px(&G.net.items[k]); if (PtInRect(&r, p)) return 2000 + k; }
+  if (G.sel >= 0 && !G.net.items[G.sel].hidden) { RECT hr = handle_px(item_px(&G.net.items[G.sel])); if (PtInRect(&hr, p)) return 500; }
+  for (int k = G.net.nitems - 1; k >= 0; k--) { RECT r = item_px(&G.net.items[k]); if (!G.net.items[k].hidden && PtInRect(&r, p)) return 2000 + k; }
   return PtInRect(&G.canvas, p) ? 1 : 0;
 }
 static void redraw(void) { G.full = 1; InvalidateRect(G.hwnd, NULL, FALSE); }
@@ -772,6 +788,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     G.mdc = CreateCompatibleDC(NULL); SetBkMode(G.mdc, TRANSPARENT);
     make_fonts();
+    NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1, NIF_ICON | NIF_MESSAGE | NIF_TIP, WM_TRAY, LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1))};
+    wcscpy(nid.szTip, L"Canvas LED"); Shell_NotifyIconW(NIM_ADD, &nid);   // shortcut: tray icon is not re-added if Explorer restarts
     HANDLE th = CreateThread(NULL, 0, pace_thread, hwnd, 0, NULL);
     if (th) { SetThreadPriority(th, THREAD_PRIORITY_TIME_CRITICAL); CloseHandle(th); }
     return 0;
@@ -809,7 +827,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (th) CloseHandle(th); else G.connecting = 0;
     }
     if (G.dirty && GetTickCount() - G.dirty_at > 800) save_cfg();
-    if (!IsIconic(hwnd)) {
+    if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {   // hidden in the tray: keep the LEDs running, skip repaints
       if (G.full) InvalidateRect(hwnd, NULL, FALSE);
       else if (G.effect || G.rainbow || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
     }
@@ -828,6 +846,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     else if (h == 300 || h == 301) pick_color(h == 300 ? &G.c1 : &G.c2);
     else if (h == 302) { G.rainbow = !G.rainbow; mark_dirty(); }
     else if (h == 400) transform(&G.net.items[G.sel], 1, 1);
+    else if (h == 403) { G.net.items[G.sel].hidden ^= 1; mark_dirty(); }
+    else if (h == 500) {   // resize: remember where in the handle it was grabbed so the corner doesn't jump
+      Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW, w, hh; isize(it, &w, &hh);
+      G.drag = 2; SetCapture(hwnd);
+      G.dox = (x - G.canvas.left) / ppu - (it->x + w); G.doy = (y - G.canvas.top) / ppu - (it->y + hh);
+    }
     else if (h == 401 || h == 402) resize_zone(&G.net.items[G.sel], (h == 401 ? -1 : 1) * (wp & MK_SHIFT ? 10 : 1));
     else if (h >= 2000) {
       Item *it = &G.net.items[h - 2000]; float ppu = rw(G.canvas) / CW;
@@ -841,7 +865,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     if (!G.tracking) { TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, hwnd, 0}; TrackMouseEvent(&t); G.tracking = 1; }
     if (G.slider) { set_slider(G.slider, x); redraw(); }
-    else if (G.drag && G.sel >= 0) {
+    else if (G.drag == 2 && G.sel >= 0) {   // corner drag sets the box size; X and Y scale independently
+      Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
+      float w = clampf((x - G.canvas.left) / ppu - G.dox - it->x, 1, CW - it->x), h = clampf((y - G.canvas.top) / ppu - G.doy - it->y, 1, CH - it->y);
+      int odd = it->rot & 1;   // on a quarter turn the box's width spans the grid's rows
+      float a = clampf(w / (odd ? it->gh : it->gw), 0.2f, 60.f), b = clampf(h / (odd ? it->gw : it->gh), 0.2f, 60.f);
+      if (odd) { it->sy = a; it->sx = b; } else { it->sx = a; it->sy = b; }
+      clamp_item(it); mark_dirty(); tick_leds(); redraw();
+    } else if (G.drag && G.sel >= 0) {
       Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
       it->x = roundf((x - G.canvas.left) / ppu - G.dox);   // snap to whole canvas units
       it->y = roundf((y - G.canvas.top) / ppu - G.doy);
@@ -849,12 +880,18 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     } else { int h = hit(x, y); if (h != G.hover) { G.hover = h; redraw(); } }
     return 0;
   }
+  case WM_SETCURSOR:
+    if (LOWORD(lp) == HTCLIENT) {
+      POINT p; GetCursorPos(&p); ScreenToClient(hwnd, &p);
+      if (G.drag == 2 || (!G.drag && hit(p.x, p.y) == 500)) { SetCursor(LoadCursor(NULL, IDC_SIZENWSE)); return TRUE; }
+    }
+    break;
   case WM_MOUSELEAVE: G.tracking = 0; if (G.hover) { G.hover = 0; redraw(); } return 0;
   case WM_LBUTTONUP: if (G.drag || G.slider) { G.drag = G.slider = 0; ReleaseCapture(); redraw(); } return 0;
   case WM_MOUSEWHEEL: {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(hwnd, &p);
     int d = GET_WHEEL_DELTA_WPARAM(wp), h = hit(p.x, p.y);
-    if (h >= 2000) { G.sel = h - 2000; transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
+    if (h >= 2000 || h == 500) { if (h != 500) G.sel = h - 2000; transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
     else if (PtInRect(&G.list, p)) G.list_first = maxi(0, mini(G.list_first - d / 120, G.net.nitems - list_rows()));
     redraw(); return 0;
   }
@@ -864,6 +901,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       Item *it = &G.net.items[G.sel]; int big = GetKeyState(VK_SHIFT) < 0; float st = big ? 10.f : 1.f;
       switch (wp) {
       case 'R': transform(it, 1, 1); break;
+      case 'H': it->hidden ^= 1; break;
       case VK_ESCAPE: G.sel = -1; break;
       case VK_LEFT: it->x -= st; break;
       case VK_RIGHT: it->x += st; break;
@@ -877,7 +915,26 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       redraw();
     }
     return 0;
-  case WM_DESTROY: save_cfg(); PostQuitMessage(0); return 0;
+  case WM_CLOSE:   // X hides to the tray; only the tray's Exit really quits
+    if (quitting) return DefWindowProcW(hwnd, msg, wp, lp);
+    ShowWindow(hwnd, SW_HIDE); return 0;
+  case WM_TRAY:
+    if (LOWORD(lp) == WM_LBUTTONUP) { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
+    else if (LOWORD(lp) == WM_RBUTTONUP) {
+      HMENU m = CreatePopupMenu(); POINT p; GetCursorPos(&p);
+      AppendMenuW(m, MF_STRING, IDM_SHOW, L"Show"); AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, IDM_EXIT, L"Exit");
+      SetForegroundWindow(hwnd);   // required, or the menu does not dismiss on outside click
+      TrackPopupMenu(m, TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, NULL); DestroyMenu(m);
+    }
+    return 0;
+  case WM_COMMAND:
+    if (LOWORD(wp) == IDM_SHOW) { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
+    else if (LOWORD(wp) == IDM_EXIT) { quitting = 1; DestroyWindow(hwnd); }
+    return 0;
+  case WM_DESTROY: {
+    NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1}; Shell_NotifyIconW(NIM_DELETE, &nid);
+    save_cfg(); PostQuitMessage(0); return 0;
+  }
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
