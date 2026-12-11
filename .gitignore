@@ -2,3 +2,7 @@
 canvas-led.cfg
 canvas-led.cfg.*
 prof.txt
+# built locally or by CI; releases ship it
+canvas-led.exe
+dist/
+__pycache__/
