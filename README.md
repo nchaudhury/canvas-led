@@ -12,7 +12,7 @@ A small, fast RGB lighting app for Windows. You place your LED strips, fans and 
 
 ## Use
 1. Install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. Canvas LED starts `OpenRGB.exe --server` itself if nothing is listening.
-2. Run `canvas-led.exe`. Each OpenRGB zone appears as an item on the canvas.
+2. Download `canvas-led.exe` from [Releases](https://github.com/nchaudhury/canvas-led/releases) (each zip ships with a `SHA256SUMS.txt`) or [build it](#build), then run it. Each OpenRGB zone appears as an item on the canvas.
 3. Controls:
 
 | Action | How |

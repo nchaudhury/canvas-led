@@ -1,0 +1,28 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release; nothing else gets write access
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: canvas-led
+          path: canvas-led-${{ github.ref_name }}
+      - name: Bundle and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          zip -rq "canvas-led-$TAG.zip" "canvas-led-$TAG"
+          sha256sum "canvas-led-$TAG.zip" "canvas-led-$TAG/canvas-led.exe" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$TAG" "canvas-led-$TAG.zip" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Canvas LED $TAG" --generate-notes

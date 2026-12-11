@@ -1,0 +1,40 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:   # release.yml builds through this same job
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - name: Build
+        run: ./build.ps1
+      - name: Check Python tools compile
+        run: python -m py_compile tools/import_signalrgb.py tools/mock_openrgb.py
+      - name: Smoke test against the mock OpenRGB server
+        run: |
+          $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '15' -NoNewWindow -PassThru -RedirectStandardOutput mock.log
+          $null = $mock.Handle   # keeps ExitCode readable after exit
+          $app = Start-Process ./canvas-led.exe -PassThru
+          $mock.WaitForExit()
+          Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+          Get-Content mock.log
+          exit $mock.ExitCode
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canvas-led
+          path: |
+            canvas-led.exe
+            README.md
+            LICENSE
+          if-no-files-found: error
