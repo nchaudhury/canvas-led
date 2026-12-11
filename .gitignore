@@ -6,3 +6,4 @@ prof.txt
 canvas-led.exe
 dist/
 __pycache__/
+build/

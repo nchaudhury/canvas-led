@@ -1,1 +1,4 @@
 1 ICON "canvas-led.ico"
+#ifdef BUNDLE
+2 RCDATA "../build/payload.lzms"
+#endif

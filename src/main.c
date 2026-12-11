@@ -66,6 +66,11 @@ typedef struct {
   uint8_t *frame, *prev; uint32_t frame_len;
 } Net;
 
+typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; } Pose;   // an item's placement, by key
+// Undo step: every setting plus the placement of every item, taken just before a change.
+typedef struct { int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; int n; Pose *p; } Snap;
+#define NUNDO 64
+
 static const wchar_t *FX_NAME[NFX] = {L"Solid", L"Rainbow Wave", L"Side to Side", L"Breathing", L"Spectrum Cycle"};
 
 static struct {
@@ -74,9 +79,11 @@ static struct {
   int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; double t; LARGE_INTEGER qpf, last;
   Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
   int sel, drag, slider, hover, list_first, full, tracking; float dox, doy;
-  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus;
+  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, loadbtn;
+  RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 0 = closed), its HSV
   int y_cap_fx, y_spd, y_brt, y_fps, y_col, y_cap_dev, row_h;
-  struct { char key[256]; float x, y, sx, sy; int rot, hidden; } saved[MAX_SAVED]; int nsaved;
+  Pose saved[MAX_SAVED]; int nsaved;
+  Snap undo[NUNDO]; int nundo;
   Shape *shapes; int nshapes;
   int dirty; DWORD dirty_at; char sel_key[256]; volatile LONG frame_pending;
 } G;
@@ -156,21 +163,28 @@ static int find_saved(const char *key) {
   for (int i = 0; i < G.nsaved; i++) if (!strcmp(G.saved[i].key, key)) return i;
   return -1;
 }
+static void get_pose(const Item *it, Pose *p) {
+  memcpy(p->key, it->key, sizeof p->key); p->x = it->x; p->y = it->y; p->sx = it->sx; p->sy = it->sy; p->rot = it->rot; p->hidden = it->hidden;
+}
+static void put_pose(Item *it, const Pose *p) {
+  it->x = p->x; it->y = p->y; it->sx = p->sx; it->sy = p->sy; it->rot = p->rot; it->hidden = p->hidden; clamp_item(it);
+}
 static void remember_all(void) {
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; int i = find_saved(it->key);
-    if (i < 0) { if (G.nsaved == MAX_SAVED) continue; i = G.nsaved++; strcpy(G.saved[i].key, it->key); }
-    G.saved[i].x = it->x; G.saved[i].y = it->y; G.saved[i].sx = it->sx; G.saved[i].sy = it->sy; G.saved[i].rot = it->rot; G.saved[i].hidden = it->hidden;
+    if (i < 0) { if (G.nsaved == MAX_SAVED) continue; i = G.nsaved++; }
+    get_pose(it, &G.saved[i]);
   }
 }
 static void cfg_path(wchar_t *p, const wchar_t *name) {
   GetModuleFileNameW(NULL, p, MAX_PATH); wcscpy(wcsrchr(p, L'\\') + 1, name);
 }
-static void save_cfg(void) {
-  wchar_t path[MAX_PATH + 32], tmp[MAX_PATH + 32];
-  cfg_path(path, L"canvas-led.cfg"); cfg_path(tmp, L"canvas-led.cfg.tmp");
+static int save_cfg_to(const wchar_t *path) {
+  wchar_t tmp[MAX_PATH + 32];
+  if (wcslen(path) >= MAX_PATH) return 0;
+  wcscpy(tmp, path); wcscat(tmp, L".tmp");
   remember_all();
-  FILE *f = _wfopen(tmp, L"w"); if (!f) return;
+  FILE *f = _wfopen(tmp, L"w"); if (!f) return 0;
   fprintf(f, "effect\t%d\nspeed\t%.3f\nbright\t%.3f\nc1\t%06x\nc2\t%06x\nrainbow\t%d\nfps\t%d\n", G.effect, G.speed, G.bright, G.c1, G.c2, G.rainbow, G.fps);
   for (int i = 0; i < G.nsaved; i++)
     fprintf(f, "item\t%.2f\t%.2f\t%.3f\t%.3f\t%d\t%d\t%s\n", G.saved[i].x, G.saved[i].y, G.saved[i].sx, G.saved[i].sy, G.saved[i].rot, G.saved[i].hidden, G.saved[i].key);
@@ -182,11 +196,13 @@ static void save_cfg(void) {
     fputc('\n', f);
   }
   // write-then-rename so a crash mid-save never corrupts the layout
-  if (!fclose(f)) MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING);
-  G.dirty = 0;
+  return !fclose(f) && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING);
 }
-static void load_cfg(void) {
+static void save_cfg(void) {
   wchar_t path[MAX_PATH + 32]; cfg_path(path, L"canvas-led.cfg");
+  save_cfg_to(path); G.dirty = 0;
+}
+static void load_cfg(const wchar_t *path) {
   FILE *f = _wfopen(path, L"r"); if (!f) return;
   static char ln[16384]; char *v[8];
   while (fgets(ln, sizeof ln, f)) {
@@ -221,6 +237,41 @@ static void load_cfg(void) {
   fclose(f);
 }
 static void mark_dirty(void) { G.dirty = 1; G.dirty_at = GetTickCount(); }
+
+// ---------------------------------------------------------------- undo
+static void snap_take(Snap *s) {
+  *s = (Snap){G.effect, G.rainbow, G.fps, G.speed, G.bright, G.c1, G.c2, G.net.nitems, calloc(G.net.nitems + 1, sizeof(Pose))};
+  if (!s->p) s->n = 0;
+  for (int k = 0; k < s->n; k++) get_pose(&G.net.items[k], &s->p[k]);
+}
+static int snap_eq(const Snap *a, const Snap *b) {
+  return a->effect == b->effect && a->rainbow == b->rainbow && a->fps == b->fps && a->speed == b->speed && a->bright == b->bright &&
+         a->c1 == b->c1 && a->c2 == b->c2 && a->n == b->n && !memcmp(a->p, b->p, a->n * sizeof(Pose));
+}
+// Call just before a change. Repeats of one kind (wheel ticks, arrow nudges) within 0.7 s fold into one step; kind 0 never folds.
+static void checkpoint(int kind) {
+  static int last_kind; static DWORD last_at; DWORD now = GetTickCount();
+  int fold = kind && kind == last_kind && now - last_at < 700;
+  last_kind = kind; last_at = now;
+  if (fold) return;
+  if (G.nundo == NUNDO) { free(G.undo[0].p); memmove(G.undo, G.undo + 1, (NUNDO - 1) * sizeof(Snap)); G.nundo--; }
+  snap_take(&G.undo[G.nundo++]);
+}
+static int undo_step(void) {  // restores the newest step that differs from now (clicks that changed nothing are skipped)
+  Snap cur; snap_take(&cur); int done = 0;
+  while (G.nundo && !done) {
+    Snap *s = &G.undo[--G.nundo];
+    if (!snap_eq(s, &cur)) {
+      G.effect = s->effect; G.rainbow = s->rainbow; G.fps = s->fps; G.speed = s->speed; G.bright = s->bright; G.c1 = s->c1; G.c2 = s->c2;
+      for (int i = 0; i < s->n; i++)
+        for (int k = 0; k < G.net.nitems; k++) if (!strcmp(G.net.items[k].key, s->p[i].key)) { put_pose(&G.net.items[k], &s->p[i]); break; }
+      mark_dirty(); done = 1;
+    }
+    free(s->p);
+  }
+  free(cur.p);
+  return done;
+}
 
 // ---------------------------------------------------------------- OpenRGB SDK client
 static int send_all(SOCKET s, const void *b, int n) {
@@ -429,7 +480,7 @@ static void adopt(Net *n) {
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; int i = find_saved(it->key);
     if (!strcmp(it->key, G.sel_key)) G.sel = k;
-    if (i >= 0) { it->x = G.saved[i].x; it->y = G.saved[i].y; it->sx = G.saved[i].sx; it->sy = G.saved[i].sy; it->rot = G.saved[i].rot; it->hidden = G.saved[i].hidden; }
+    if (i >= 0) put_pose(it, &G.saved[i]);
     else {
       float w, h; isize(it, &w, &h);
       if (fx_ + w > CW - 4) { fx_ = 4; fy += rowh + 14; rowh = 0; }
@@ -447,17 +498,71 @@ static void resize_zone(Item *it, int delta) {  // ARGB strip length lives in Op
   send_pkt(G.net.s, (uint32_t)it->ctrl, 1000, v, 8);
   reconnect_now();
 }
+static int program_files(wchar_t *p) {  // p: MAX_PATH wide chars
+  // Program Files from HKLM (admin-writable only), never %ProgramFiles%: the caller controls our environment and this runs elevated
+  DWORD sz = MAX_PATH * sizeof(wchar_t);
+  return !RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir", RRF_RT_REG_SZ, NULL, p, &sz);
+}
 static void launch_openrgb(void) {  // once per session: start an installed OpenRGB as a headless SDK server
   if (G.launched) return;
   G.launched = 1;
-  // Program Files from HKLM (admin-writable only), never %ProgramFiles%: the caller controls our environment and this runs elevated
-  wchar_t exe[MAX_PATH + 32]; DWORD sz = MAX_PATH * sizeof(wchar_t);
-  if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir", RRF_RT_REG_SZ, NULL, exe, &sz)) return;
+  wchar_t exe[MAX_PATH + 32];
+  if (!program_files(exe)) return;
   wcscat(exe, L"\\OpenRGB\\OpenRGB.exe");
-  if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return;
   // elevated: RAM and other SMBus devices are only visible to an admin OpenRGB (one UAC prompt)
-  ShellExecuteW(G.hwnd, L"runas", exe, L"--server --noautoconnect", NULL, SW_SHOWMINNOACTIVE);
+  if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) { ShellExecuteW(G.hwnd, L"runas", exe, L"--server --noautoconnect", NULL, SW_SHOWMINNOACTIVE); return; }
+#ifdef BUNDLE  // no OpenRGB of the user's own: rerun ourselves elevated to unpack and start the bundled one (same one UAC prompt)
+  if (GetModuleFileNameW(NULL, exe, MAX_PATH) < MAX_PATH) ShellExecuteW(G.hwnd, L"runas", exe, L"--install", NULL, SW_SHOWMINNOACTIVE);
+#endif
 }
+#ifdef BUNDLE
+#include <compressapi.h>
+#define WSTR_(x) L## #x
+#define WSTR(x) WSTR_(x)
+// Runs elevated (canvas-led.exe --install): unpack the trimmed OpenRGB build.ps1 -Bundle embedded (resource 2) into
+// Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then start OpenRGB as the SDK server.
+static int install_bundle(void) {
+  wchar_t dir[MAX_PATH + 64], path[MAX_PATH + 200];
+  if (!program_files(dir)) return 1;
+  wcscat(dir, L"\\Canvas LED"); CreateDirectoryW(dir, NULL);
+  wcscat(dir, L"\\" WSTR(BUNDLE)); CreateDirectoryW(dir, NULL);
+  wcscpy(path, dir); wcscat(path, L"\\OpenRGB.exe");
+  if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {  // OpenRGB.exe is packed last, so it existing means a finished unpack
+    HRSRC r = FindResourceW(NULL, MAKEINTRESOURCEW(2), MAKEINTRESOURCEW(10));  // 10 = RT_RCDATA
+    void *src = r ? LockResource(LoadResource(NULL, r)) : NULL;
+    DWORD srcn = r ? SizeofResource(NULL, r) : 0;
+    DECOMPRESSOR_HANDLE h; SIZE_T n = 0;
+    if (!src || !CreateDecompressor(COMPRESS_ALGORITHM_LZMS, NULL, &h)) return 1;
+    Decompress(h, src, srcn, NULL, 0, &n);  // asks for the unpacked size
+    uint8_t *buf = n ? malloc(n) : NULL;
+    int ok = buf && Decompress(h, src, srcn, buf, n, &n);
+    CloseDecompressor(h);
+    for (uint8_t *p = buf, *end = buf + n; ok && p < end;) {  // per file: u16 name length, UTF-16 name, u32 size, bytes
+      uint16_t nl; uint32_t sz; DWORD wr = 0;
+      if (end - p < 2 || (memcpy(&nl, p, 2), nl > 64) || end - p < 6 + 2 * nl) { ok = 0; break; }
+      wchar_t *e = path + wcslen(dir); *e++ = L'\\';
+      memcpy(e, p + 2, 2u * nl); e[nl] = 0; p += 2 + 2 * nl;
+      memcpy(&sz, p, 4); p += 4;
+      if ((size_t)(end - p) < sz) { ok = 0; break; }
+      HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+      ok = f != INVALID_HANDLE_VALUE && WriteFile(f, p, sz, &wr, NULL) && wr == sz;
+      if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+      p += sz;
+    }
+    free(buf);
+    if (!ok) return 1;
+  }
+  HKEY k;  // PawnIO is a kernel driver: present once its service key exists
+  if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\PawnIO", 0, KEY_READ, &k)) RegCloseKey(k);
+  else {
+    wcscpy(path, dir); wcscat(path, L"\\PawnIO_setup.exe");
+    SHELLEXECUTEINFOW se = {sizeof se, SEE_MASK_NOCLOSEPROCESS, NULL, L"open", path, L"-install -silent", dir, SW_HIDE};
+    if (ShellExecuteExW(&se) && se.hProcess) { WaitForSingleObject(se.hProcess, 120000); CloseHandle(se.hProcess); }
+  }
+  wcscpy(path, dir); wcscat(path, L"\\OpenRGB.exe");
+  return (INT_PTR)ShellExecuteW(NULL, L"open", path, L"--server --noautoconnect", dir, SW_SHOWMINNOACTIVE) <= 32;
+}
+#endif
 
 // Evaluate the effect at every LED and write the frame; send to OpenRGB if anything changed.
 static void tick_leds(void) {
@@ -491,17 +596,65 @@ static void blend(int x, int y, int w, int h, uint32_t c, int a) {  // a: 0..256
   int x0 = maxi(x, 0), y0 = maxi(y, 0), x1 = mini(x + w, PW), y1 = mini(y + h, PH);
   for (int j = y0; j < y1; j++) { uint32_t *r = P + j * PW; for (int i = x0; i < x1; i++) r[i] = lerp8(c, r[i], (uint32_t)a); }
 }
-static void frame_rect(int x, int y, int w, int h, int t, uint32_t c) {
-  fill(x, y, w, t, c); fill(x, y + h - t, w, t, c); fill(x, y, t, h, c); fill(x + w - t, y, t, h, c);
+static float inset(int j, int h, int r) {  // how far row j of a rounded rect (height h, radius r) starts in from its side
+  if (j >= r && j < h - r) return 0;
+  float dy = j < r ? r - j - .5f : j - (h - r) + .5f;
+  return r - sqrtf(fmaxf(0, r * r - dy * dy));
 }
-static void rrect(int x, int y, int w, int h, int r, uint32_t c) {  // rounded rect, antialiased corners
+static void rrecta(int x, int y, int w, int h, int r, uint32_t c, int a) {  // rounded rect, antialiased corners; a: 0..256 opacity
   r = mini(r, mini(w, h) / 2);
   for (int j = 0; j < h; j++) {
-    float in = 0;
-    if (j < r || j >= h - r) { float dy = j < r ? r - j - .5f : j - (h - r) + .5f; in = r - sqrtf(fmaxf(0, r * r - dy * dy)); }
-    int ii = (int)in; float cov = 1.f - (in - ii);
-    fill(x + ii + 1, y + j, w - 2 * ii - 2, 1, c);
-    blend(x + ii, y + j, 1, 1, c, (int)(cov * 256)); blend(x + w - 1 - ii, y + j, 1, 1, c, (int)(cov * 256));
+    float in = inset(j, h, r); int ii = (int)in, e = (int)((1.f - (in - ii)) * a);
+    if (a >= 256) fill(x + ii + 1, y + j, w - 2 * ii - 2, 1, c); else blend(x + ii + 1, y + j, w - 2 * ii - 2, 1, c, a);
+    blend(x + ii, y + j, 1, 1, c, e); blend(x + w - 1 - ii, y + j, 1, 1, c, e);
+  }
+}
+static void rrect(int x, int y, int w, int h, int r, uint32_t c) { rrecta(x, y, w, h, r, c, 256); }
+static void rring(int x, int y, int w, int h, int r, int t, uint32_t c) {  // outline of a rounded rect, t px thick
+  r = mini(r, mini(w, h) / 2);
+  for (int j = 0; j < h; j++) {
+    float in = inset(j, h, r); int ii = (int)in, e = (int)((1.f - (in - ii)) * 256);
+    if (j < t || j >= h - t) fill(x + ii + 1, y + j, w - 2 * ii - 2, 1, c);
+    else { int k = t + (int)inset(j - t, h - 2 * t, maxi(r - t, 0)); fill(x + ii + 1, y + j, k - ii - 1, 1, c); fill(x + w - k, y + j, k - ii - 1, 1, c); }
+    blend(x + ii, y + j, 1, 1, c, e); blend(x + w - 1 - ii, y + j, 1, 1, c, e);
+  }
+}
+static void round_corners(RECT c, int r, uint32_t bg) {  // fade what lies outside rounded corners back to bg
+  for (int j = 0; j < r; j++) for (int i = 0; i < r; i++) {
+    float dx = r - i - .5f, dy = r - j - .5f, out = clampf(sqrtf(dx * dx + dy * dy) - r + .5f, 0, 1);
+    if (out <= 0) continue;
+    int xs[2] = {c.left + i, c.right - 1 - i}, ys[2] = {c.top + j, c.bottom - 1 - j};
+    for (int q = 0; q < 4; q++) blend(xs[q & 1], ys[q >> 1], 1, 1, bg, (int)(out * 256));
+  }
+}
+static inline uint32_t addc(uint32_t d, uint32_t c, uint32_t g) {  // d + c * g/256 per channel, saturating
+  uint32_t r = (d >> 16 & 255) + ((c >> 16 & 255) * g >> 8), gg = (d >> 8 & 255) + ((c >> 8 & 255) * g >> 8), b = (d & 255) + ((c & 255) * g >> 8);
+  return RGB3(r > 255 ? 255 : r, gg > 255 ? 255 : gg, b > 255 ? 255 : b);
+}
+// A round LED of diameter d: an antialiased disc plus a soft additive halo. Masks are built once per diameter.
+#define LED_MAX 64
+static struct { int m; uint8_t *core, *glow; } MK[LED_MAX + 1];
+static void led(int cx, int cy, int d, uint32_t c) {
+  d = mini(d, LED_MAX);
+  if (d < 4) { fill(cx - d / 2, cy - d / 2, d, d, c); return; }
+  int R = (int)ceilf(d * 1.2f), m = 2 * R + 1; float rc = d / 2.f;
+  if (!MK[d].core) {
+    uint8_t *b = malloc(2u * m * m); if (!b) return;
+    for (int y = 0; y < m; y++) for (int x = 0; x < m; x++) {
+      float r = hypotf(x - R, y - R), g = clampf(1.f - (r - rc) / (R + .5f - rc), 0, 1);
+      b[y * m + x] = (uint8_t)(clampf(rc - r + .5f, 0, 1) * 255.f);
+      b[m * m + y * m + x] = r < rc ? 0 : (uint8_t)(g * g * 80.f);
+    }
+    MK[d].m = m; MK[d].core = b; MK[d].glow = b + m * m;
+  }
+  RECT k = G.canvas;   // halos stay on the canvas
+  int x0 = maxi(cx - R, k.left), y0 = maxi(cy - R, k.top), x1 = mini(cx + R + 1, k.right), y1 = mini(cy + R + 1, k.bottom);
+  for (int y = y0; y < y1; y++) {
+    uint32_t *row = P + y * PW; const uint8_t *co = MK[d].core + (y - cy + R) * m - cx + R, *gl = MK[d].glow + (y - cy + R) * m - cx + R;
+    for (int x = x0; x < x1; x++) {
+      if (co[x]) row[x] = lerp8(c, row[x], co[x] + (co[x] >> 7));
+      else if (gl[x]) row[x] = addc(row[x], c, gl[x]);
+    }
   }
 }
 static void txt(HFONT f, uint32_t c, int x, int y, int w, int h, const wchar_t *s, UINT fl) {
@@ -537,6 +690,16 @@ static void layout(void) {
   SetRect(&G.hidebtn, G.rotbtn.left - S(8) - S(72), by, G.rotbtn.left - S(8), bh);
   SetRect(&G.plus, G.hidebtn.left - S(8) - S(32), by, G.hidebtn.left - S(8), bh);
   SetRect(&G.minus, G.plus.left - S(4) - S(32), by, G.plus.left - S(4), bh);
+  int bw = (w - S(8)) / 2;
+  SetRect(&G.savebtn, x, S(11), x + bw, G.top.bottom - S(11)); SetRect(&G.loadbtn, x + bw + S(8), S(11), x + w, G.top.bottom - S(11));
+  // color picker popover: under the swatches, lifted to stay on screen; covers the device list while open
+  int ph = S(12 + 120 + 12 + 14 + 14 + 24 + 10 + 20 + 10), py = mini(G.sw1.bottom + S(10), H - ph - S(10));
+  SetRect(&G.pop, x - S(8), py, x + w + S(8), py + ph);
+  int ix = G.pop.left + S(12), iw = rw(G.pop) - S(24), pw = (iw - 7 * S(8)) / 8;
+  SetRect(&G.svr, ix, py + S(12), ix + iw, py + S(132));
+  SetRect(&G.hur, ix, G.svr.bottom + S(12), ix + iw, G.svr.bottom + S(26));
+  for (int i = 0; i < 8; i++) SetRect(&G.pre[i], ix + i * (pw + S(8)), G.hur.bottom + S(14), ix + i * (pw + S(8)) + pw, G.hur.bottom + S(38));
+  SetRect(&G.hexr, ix, G.pre[0].bottom + S(10), ix + iw, G.pre[0].bottom + S(30));
   G.full = 1;
 }
 static int list_rows(void) { return maxi(rh(G.list) / G.row_h, 1); }
@@ -547,7 +710,7 @@ static RECT handle_px(RECT r) {  // grab area of the resize corner; never more t
 
 static RECT label_rect(Item *it, RECT r) {  // name chip above the item (below it when upside down)
   RECT c = G.canvas;
-  if (!it->label_w) { SIZE sz; SelectObject(G.mdc, G.f_small); GetTextExtentPoint32W(G.mdc, it->name, (int)wcslen(it->name), &sz); it->label_w = sz.cx + S(12); }
+  if (!it->label_w) { SIZE sz; SelectObject(G.mdc, G.f_small); GetTextExtentPoint32W(G.mdc, it->name, (int)wcslen(it->name), &sz); it->label_w = sz.cx + S(18); }
   int lw = mini(it->label_w, maxi(rw(r), S(44))), lh = S(18), lx = maxi(c.left, mini(r.left, c.right - lw));
   int ly = it->rot == 2 ? r.bottom + S(2) : r.top - lh - S(2);
   if (ly < c.top) ly = r.top + S(2);
@@ -555,7 +718,7 @@ static RECT label_rect(Item *it, RECT r) {  // name chip above the item (below i
   return (RECT){lx, ly, lx + lw, ly + lh};
 }
 static void paint_canvas(void) {
-  RECT c = G.canvas; int cw = rw(c), ch = rh(c); float ppu = cw / CW, t = (float)G.t, k = G.bright * 0.42f;
+  RECT c = G.canvas; int cw = rw(c), ch = rh(c); float ppu = cw / CW, t = (float)G.t, k = G.bright * 0.26f;
   // Preview: the same effect function sampled every 4 px, lerped across, rows copied down; dimmed so LEDs stand out.
   for (int y = 0; y < ch; y += 4) {
     float v = (y + 2.f) / ch; uint32_t *r0 = P + (c.top + y) * PW + c.left, a = dim(fx(0, v, t), k);
@@ -571,26 +734,27 @@ static void paint_canvas(void) {
   for (int k2 = 0; k2 < G.net.nitems; k2++) {
     Item *it = &G.net.items[k2]; RECT r = item_px(it); int sel = k2 == G.sel;
     if (it->hidden) continue;
-    blend(r.left, r.top, rw(r), rh(r), 0, 150);
-    frame_rect(r.left, r.top, rw(r), rh(r), sel ? S(2) : 1, sel ? C_ACCENT : 0x3b424d);
-    int d = maxi(2, (int)(fminf(it->sx, it->sy) * ppu * 0.7f));
+    int rad = mini(S(8), mini(rw(r), rh(r)) / 2);
+    rrecta(r.left, r.top, rw(r), rh(r), rad, 0x05070a, 170);
+    rring(r.left, r.top, rw(r), rh(r), rad, sel ? S(2) : 1, sel ? C_ACCENT : 0x2e343d);
+    int d = maxi(2, (int)(fminf(it->sx, it->sy) * ppu * 0.62f));
     for (int i = 0; i < it->n; i++) {
       float x, y; led_pos(it, i, &x, &y);
-      int px = c.left + (int)(x * ppu) - d / 2, py = c.top + (int)(y * ppu) - d / 2;
-      if (d >= 8) rrect(px, py, d, d, d / 4, it->col[i]); else fill(px, py, d, d, it->col[i]);
+      led(c.left + (int)(x * ppu), c.top + (int)(y * ppu), d, it->col[i]);
     }
     RECT l = label_rect(it, r);
-    rrect(l.left, l.top, rw(l), rh(l), S(4), sel ? C_ACCENT : 0x262b33);
-    if (sel) { int hs = mini(S(10), mini(rw(r), rh(r))); fill(r.right - hs, r.bottom - hs, hs, hs, C_ACCENT); fill(r.right - hs + 2, r.bottom - hs + 2, hs - 4, hs - 4, 0xffffff); }
+    rrect(l.left, l.top, rw(l), rh(l), rh(l) / 2, sel ? C_ACCENT : 0x0b0d11);   // opaque: animation frames replay its text pixels
+    if (sel) { int hd = S(12), hx = r.right - S(4) - hd / 2, hy = r.bottom - S(4) - hd / 2; rrect(hx, hy, hd, hd, hd / 2, 0xffffff); rrect(hx + S(3), hy + S(3), hd - S(6), hd - S(6), hd, C_ACCENT); }
   }
-  frame_rect(c.left - 1, c.top - 1, cw + 2, ch + 2, 1, C_BORDER);
+  round_corners(c, S(12), C_BG);
+  rring(c.left - 1, c.top - 1, cw + 2, ch + 2, S(12) + 1, 1, C_BORDER);
 }
 static void paint_canvas_text(void) {
   RECT c = G.canvas;
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; RECT l = label_rect(it, item_px(it));
     if (it->hidden) continue;
-    txt(G.f_small, k == G.sel ? 0xffffff : C_TEXT, l.left + S(6), l.top, rw(l) - S(12), rh(l), it->name, DT_END_ELLIPSIS);
+    txt(G.f_small, k == G.sel ? 0xffffff : C_TEXT, l.left + S(9), l.top, rw(l) - S(18), rh(l), it->name, DT_END_ELLIPSIS);
   }
   if (!G.net.nitems)
     txt(G.f_ui, C_DIM, c.left, c.top, rw(c), rh(c),
@@ -611,7 +775,10 @@ static void restore_labels(void) {
   if (!G.net.nitems) { paint_canvas_text(); return; }
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; RECT l = it->lr; int w = rw(l);
-    if (it->lpx) for (int y = l.top; y < l.bottom; y++) memcpy(P + y * PW + l.left, it->lpx + (y - l.top) * w, 4u * w);
+    if (it->lpx) for (int y = l.top; y < l.bottom; y++) {   // inside the pill only: its corners show the live canvas
+      int i = (int)inset(y - l.top, rh(l), rh(l) / 2) + 1;
+      if (2 * i < w) memcpy(P + y * PW + l.left + i, it->lpx + (y - l.top) * w + i, 4u * (w - 2 * i));
+    }
   }
 }
 
@@ -623,6 +790,44 @@ static void slider(RECT r, float k, int hot) {
 }
 static void button(RECT r, int hot, int on) { rrect(r.left, r.top, rw(r), rh(r), S(6), on ? 0x283350 : hot ? 0x22272f : C_HOVER); }
 
+static const uint32_t PRESET[8] = {0xff2d55, 0xff9500, 0xffd60a, 0x30d158, 0x00e5ff, 0x0a84ff, 0xbf5af2, 0xffffff};
+static uint32_t *pick_target(void) { return G.pick == 1 ? &G.c1 : &G.c2; }
+static uint32_t hsv(float h, float s, float v) { return dim(mix(hue(h), 0xffffff, s), v); }
+static void pick_sync(void) {  // HSV from the color being edited; grey keeps the last hue
+  uint32_t c = *pick_target(); float r = (c >> 16 & 255) / 255.f, g = (c >> 8 & 255) / 255.f, b = (c & 255) / 255.f;
+  float mx = fmaxf(r, fmaxf(g, b)), d = mx - fminf(r, fminf(g, b));
+  G.pv = mx; G.ps = mx > 0 ? d / mx : 0;
+  if (d > 0) G.ph = fr((mx == r ? (g - b) / d : mx == g ? 2 + (b - r) / d : 4 + (r - g) / d) / 6.f);
+}
+static void paint_picker(void) {
+  RECT p = G.pop, s = G.svr, u = G.hur; uint32_t cur = *pick_target(), hc = hue(G.ph);
+  for (int i = 1; i <= 4; i++) rrecta(p.left - i, p.top - i + S(4), rw(p) + 2 * i, rh(p) + 2 * i, S(12) + i, 0, 26);   // soft shadow
+  rrect(p.left, p.top, rw(p), rh(p), S(12), C_BORDER);
+  rrect(p.left + 1, p.top + 1, rw(p) - 2, rh(p) - 2, S(11), C_RAISE);
+  for (int y = 0; y < rh(s); y++) {   // saturation left to right, value top to bottom
+    float v = 1.f - (float)y / maxi(rh(s) - 1, 1); uint32_t *row = P + (s.top + y) * PW + s.left;
+    for (int x = 0; x < rw(s); x++) row[x] = dim(mix(hc, 0xffffff, (float)x / maxi(rw(s) - 1, 1)), v);
+  }
+  round_corners(s, S(6), C_RAISE);
+  int d = S(16), kx = s.left + (int)(G.ps * (rw(s) - 1)), ky = s.top + (int)((1 - G.pv) * (rh(s) - 1));
+  rrect(kx - d / 2, ky - d / 2, d, d, d / 2, 0xffffff); rrect(kx - d / 2 + S(3), ky - d / 2 + S(3), d - S(6), d - S(6), d, cur);
+  for (int x = 0; x < rw(u); x++) fill(u.left + x, u.top, 1, rh(u), hue((float)x / rw(u)));
+  round_corners(u, rh(u) / 2, C_RAISE);
+  kx = u.left + (int)(G.ph * (rw(u) - 1)); int ky2 = (u.top + u.bottom) / 2;
+  rrect(kx - d / 2, ky2 - d / 2, d, d, d / 2, 0xffffff); rrect(kx - d / 2 + S(3), ky2 - d / 2 + S(3), d - S(6), d - S(6), d, hc);
+  for (int i = 0; i < 8; i++) {
+    RECT r = G.pre[i];
+    if (PRESET[i] == cur) rring(r.left - S(3), r.top - S(3), rw(r) + S(6), rh(r) + S(6), S(9), S(2), 0xffffff);
+    rrect(r.left, r.top, rw(r), rh(r), S(6), PRESET[i]);
+  }
+  rrect(G.hexr.right - S(20), G.hexr.top + S(2), S(20), rh(G.hexr) - S(4), S(4), cur);
+}
+static void paint_picker_text(void) {
+  wchar_t b[32]; swprintf(b, 32, L"#%06X", *pick_target());
+  txt(G.f_ui, C_TEXT, G.hexr.left, G.hexr.top, S(100), rh(G.hexr), b, 0);
+  txt(G.f_small, C_DIM, G.hexr.left, G.hexr.top, rw(G.hexr) - S(28), rh(G.hexr), G.pick == 1 ? L"Color 1" : L"Color 2", DT_RIGHT);
+}
+
 static void paint_all(void) {
   fill(0, 0, PW, PH, C_BG);
   fill(0, G.top.bottom - 1, PW, 1, C_BORDER);
@@ -632,6 +837,7 @@ static void paint_all(void) {
   rrect(G.panel.left - S(22), S(22), S(8), S(8), S(4), on ? 0x3ddc84 : G.connecting ? 0xffb020 : 0xff5c5c);
   fill(G.panel.left, G.panel.top, rw(G.panel), rh(G.panel), C_PANEL);
   fill(G.panel.left, G.panel.top, 1, rh(G.panel), C_BORDER);
+  button(G.savebtn, G.hover == 700, 0); button(G.loadbtn, G.hover == 701, 0);
   for (int i = 0; i < NFX; i++) {
     RECT r = G.fxr[i];
     if (i == G.effect) { rrect(r.left, r.top, rw(r), rh(r), S(6), C_RAISE); rrect(r.left + S(6), r.top + S(9), S(3), rh(r) - S(18), S(1), C_ACCENT); }
@@ -642,7 +848,7 @@ static void paint_all(void) {
   slider(G.fpsr, (G.fps - 10) / 134.f, G.hover == 203 || G.slider == 203);
   RECT sw[2] = {G.sw1, G.sw2}; uint32_t sc[2] = {G.c1, G.c2};
   for (int i = 0; i < 2; i++) {
-    RECT r = sw[i]; rrect(r.left, r.top, rw(r), rh(r), S(6), G.hover == 300 + i ? 0x59606c : C_BORDER);
+    RECT r = sw[i]; rrect(r.left, r.top, rw(r), rh(r), S(6), G.pick == i + 1 ? C_ACCENT : G.hover == 300 + i ? 0x59606c : C_BORDER);
     rrect(r.left + S(2), r.top + S(2), rw(r) - S(4), rh(r) - S(4), S(5), sc[i]);
   }
   if (G.rainbow)   // color 1 is replaced by a cycling hue: show it as a spectrum
@@ -662,6 +868,8 @@ static void paint_all(void) {
   paint_canvas();
   // ---- text (GDI) after all pixel work
   txt(G.f_title, C_TEXT, S(50), 0, S(200), G.top.bottom, L"Canvas LED", 0);
+  txt(G.f_ui, C_TEXT, G.savebtn.left, G.savebtn.top, rw(G.savebtn), rh(G.savebtn), L"Save layout", DT_CENTER);
+  txt(G.f_ui, C_TEXT, G.loadbtn.left, G.loadbtn.top, rw(G.loadbtn), rh(G.loadbtn), L"Load layout", DT_CENTER);
   wchar_t b[160];
   if (on) swprintf(b, 160, L"OpenRGB \x00b7 %d device%ls", G.nctrl_seen, G.nctrl_seen == 1 ? L"" : L"s");
   else swprintf(b, 160, G.connecting ? L"Connecting to OpenRGB\x2026" : L"OpenRGB offline \x00b7 retrying");
@@ -699,13 +907,23 @@ static void paint_all(void) {
     }
   } else
     txt(G.f_small, C_DIM, G.canvas.left, G.info.top, rw(G.canvas), rh(G.info),
-        L"Drag to move \x00b7 Drag corner or scroll to resize \x00b7 R rotates \x00b7 H hides \x00b7 Arrows nudge \x00b7 +/\x2212 strip length", 0);
+        L"Drag to move \x00b7 Drag corner or scroll to resize \x00b7 R rotates \x00b7 H hides \x00b7 Arrows nudge \x00b7 +/\x2212 strip length \x00b7 Ctrl+Z undo", 0);
   paint_canvas_text();
+  if (G.pick) { GdiFlush(); paint_picker(); paint_picker_text(); }   // last: it sits over the panel's text
 }
 
 // ---------------------------------------------------------------- input
 static int hit(int x, int y) {
   POINT p = {x, y};
+  if (G.pick) {   // the open popover sits on top of everything under it
+    RECT sv = G.svr, hu = G.hur; InflateRect(&sv, S(4), S(4)); InflateRect(&hu, S(4), S(6));
+    if (PtInRect(&sv, p)) return 600;
+    if (PtInRect(&hu, p)) return 601;
+    for (int i = 0; i < 8; i++) if (PtInRect(&G.pre[i], p)) return 610 + i;
+    if (PtInRect(&G.pop, p)) return 602;
+  }
+  if (PtInRect(&G.savebtn, p)) return 700;
+  if (PtInRect(&G.loadbtn, p)) return 701;
   for (int i = 0; i < NFX; i++) if (PtInRect(&G.fxr[i], p)) return 100 + i;
   RECT s1 = G.spd, s2 = G.brt, s3 = G.fpsr; InflateRect(&s1, S(8), S(6)); InflateRect(&s2, S(8), S(6)); InflateRect(&s3, S(8), S(6));
   if (PtInRect(&s1, p)) return 200;
@@ -729,10 +947,34 @@ static void set_slider(int id, int x) {
   if (id == 200) G.speed = 0.1f + 2.9f * k; else if (id == 201) G.bright = k; else G.fps = 10 + (int)(134 * k + .5f);
   mark_dirty();
 }
-static void pick_color(uint32_t *c) {
-  static COLORREF cust[16];
-  CHOOSECOLORW cc = {sizeof cc}; cc.hwndOwner = G.hwnd; cc.rgbResult = cref(*c); cc.lpCustColors = cust; cc.Flags = CC_FULLOPEN | CC_RGBINIT;
-  if (ChooseColorW(&cc)) { *c = RGB3(GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult)); mark_dirty(); }
+static void pick_set(uint32_t c) {
+  *pick_target() = c;
+  if (G.pick == 1) G.rainbow = 0;   // rainbow replaces color 1: editing it means you want it seen
+  mark_dirty();
+}
+static void pick_at(int x, int y) {   // G.drag 10: saturation/value square, 11: hue bar
+  if (G.drag == 10) { G.ps = clampf((float)(x - G.svr.left) / rw(G.svr), 0, 1); G.pv = 1.f - clampf((float)(y - G.svr.top) / rh(G.svr), 0, 1); }
+  else G.ph = clampf((float)(x - G.hur.left) / rw(G.hur), 0, 0.999f);
+  pick_set(hsv(G.ph, G.ps, G.pv));
+}
+static void layout_file(int save) {   // Ctrl+S / Ctrl+O: canvas-led.cfg is saved on its own; these copy it to and from any file
+  wchar_t f[MAX_PATH] = L"layout.cfg";
+  OPENFILENAMEW o = {sizeof o}; o.hwndOwner = G.hwnd; o.lpstrFile = f; o.nMaxFile = MAX_PATH; o.lpstrDefExt = L"cfg";
+  o.lpstrFilter = L"Canvas LED layout (*.cfg)\0*.cfg\0All files\0*.*\0";
+  if (save) {
+    o.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameW(&o) && !save_cfg_to(f)) MessageBoxW(G.hwnd, L"Could not save the layout there.", L"Canvas LED", MB_ICONWARNING);
+    return;
+  }
+  f[0] = 0; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetOpenFileNameW(&o)) return;
+  checkpoint(0);   // a load can be undone like any other change
+  for (int i = 0; i < G.nshapes; i++) free(G.shapes[i].xy);
+  free(G.shapes); G.shapes = NULL; G.nshapes = 0; G.nsaved = 0;
+  load_cfg(f);
+  for (int k = 0; k < G.net.nitems; k++) { int i = find_saved(G.net.items[k].key); if (i >= 0) put_pose(&G.net.items[k], &G.saved[i]); }
+  G.pick = 0; mark_dirty();
+  reconnect_now();   // re-enumerate so the file's fan/strip shapes split their zones
 }
 static void transform(Item *it, int rot, float k) {  // rotate/scale about the item's center
   float w0, h0, w1, h1; isize(it, &w0, &h0);
@@ -841,9 +1083,17 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_LBUTTONDOWN: {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), h = hit(x, y);
     SetFocus(hwnd);
+    if (G.pick && (h < 600 || h >= 620)) {   // a click outside closes the picker; on its own swatch that is all it does
+      int was = G.pick; G.pick = 0;
+      if (h == 299 + was) { redraw(); return 0; }
+    }
+    if ((h >= 100 && h < 100 + NFX) || h == 200 || h == 201 || h == 203 || h == 302 || h == 400 || h == 403 || h == 500 || h >= 2000) checkpoint(0);
     if (h >= 100 && h < 100 + NFX) { G.effect = h - 100; mark_dirty(); }
     else if (h == 200 || h == 201 || h == 203) { G.slider = h; SetCapture(hwnd); set_slider(h, x); }
-    else if (h == 300 || h == 301) pick_color(h == 300 ? &G.c1 : &G.c2);
+    else if (h == 300 || h == 301) { checkpoint(0); G.pick = h - 299; pick_sync(); }
+    else if (h == 600 || h == 601) { G.drag = 10 + h - 600; SetCapture(hwnd); pick_at(x, y); }
+    else if (h >= 610 && h < 618) { pick_set(PRESET[h - 610]); pick_sync(); }
+    else if (h == 700 || h == 701) { layout_file(h == 700); }
     else if (h == 302) { G.rainbow = !G.rainbow; mark_dirty(); }
     else if (h == 400) transform(&G.net.items[G.sel], 1, 1);
     else if (h == 403) { G.net.items[G.sel].hidden ^= 1; mark_dirty(); }
@@ -857,7 +1107,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       Item *it = &G.net.items[h - 2000]; float ppu = rw(G.canvas) / CW;
       G.sel = h - 2000; G.drag = 1; SetCapture(hwnd);
       G.dox = (x - G.canvas.left) / ppu - it->x; G.doy = (y - G.canvas.top) / ppu - it->y;
-    } else if (h >= 1000) G.sel = h - 1000;
+    } else if (h >= 1000 && h < 2000) G.sel = h - 1000;
     else if (h == 1) G.sel = -1;
     redraw(); return 0;
   }
@@ -865,6 +1115,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     if (!G.tracking) { TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, hwnd, 0}; TrackMouseEvent(&t); G.tracking = 1; }
     if (G.slider) { set_slider(G.slider, x); redraw(); }
+    else if (G.drag >= 10) { pick_at(x, y); tick_leds(); redraw(); }
     else if (G.drag == 2 && G.sel >= 0) {   // corner drag sets the box size; X and Y scale independently
       Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
       float w = clampf((x - G.canvas.left) / ppu - G.dox - it->x, 1, CW - it->x), h = clampf((y - G.canvas.top) / ppu - G.doy - it->y, 1, CH - it->y);
@@ -891,14 +1142,22 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_MOUSEWHEEL: {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(hwnd, &p);
     int d = GET_WHEEL_DELTA_WPARAM(wp), h = hit(p.x, p.y);
-    if (h >= 2000 || h == 500) { if (h != 500) G.sel = h - 2000; transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
+    if (h >= 2000 || h == 500) { if (h != 500) G.sel = h - 2000; checkpoint(1); transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
     else if (PtInRect(&G.list, p)) G.list_first = maxi(0, mini(G.list_first - d / 120, G.net.nitems - list_rows()));
     redraw(); return 0;
   }
   case WM_KEYDOWN:
+    if (GetKeyState(VK_CONTROL) < 0) {
+      if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); tick_leds(); redraw(); } }
+      else if (wp == 'S' || wp == 'O') layout_file(wp == 'S');
+      return 0;
+    }
+    if (wp == VK_ESCAPE && G.pick) { G.pick = 0; redraw(); return 0; }
     if (G.sel < 0) return 0;
     {
       Item *it = &G.net.items[G.sel]; int big = GetKeyState(VK_SHIFT) < 0; float st = big ? 10.f : 1.f;
+      if (wp == 'R' || wp == 'H') checkpoint(0);
+      else if (wp >= VK_LEFT && wp <= VK_DOWN) checkpoint(2);
       switch (wp) {
       case 'R': transform(it, 1, 1); break;
       case 'H': it->hidden ^= 1; break;
@@ -940,13 +1199,20 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
-  (void)hp; (void)cmd;
+  (void)hp;
+  if (!strcmp(cmd, "--install")) {
+#ifdef BUNDLE
+    return install_bundle();
+#else
+    return 2;  // this build carries no OpenRGB: setup.ps1 falls back to winget
+#endif
+  }
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
   G.speed = 1; G.bright = 1; G.fps = 60; G.effect = 2; G.c1 = 0x00e5ff; G.c2 = 0xff2d95;
   G.sel = -1; G.net.s = INVALID_SOCKET; G.last_try = GetTickCount() - 3000;
   QueryPerformanceFrequency(&G.qpf); QueryPerformanceCounter(&G.last);
-  load_cfg();
+  wchar_t cfg[MAX_PATH + 32]; cfg_path(cfg, L"canvas-led.cfg"); load_cfg(cfg);
   WNDCLASSW wc = {0};
   wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = L"CanvasLED";
   wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));

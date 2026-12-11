@@ -3,7 +3,9 @@
 #   setup.cmd -Probe   report only, change nothing; exit code 1 if anything needs fixing
 param([switch]$Probe)
 $ErrorActionPreference = 'Stop'
-$openrgb = "$env:ProgramFiles\OpenRGB\OpenRGB.exe"   # the path canvas-led.exe launches (launch_openrgb in src/main.c)
+# the paths canvas-led.exe launches (launch_openrgb in src/main.c): your own OpenRGB, else the one a release exe unpacked
+function Find-OpenRGB { @("$env:ProgramFiles\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$env:ProgramFiles\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
+$openrgb = Find-OpenRGB
 $cfg = "$PSScriptRoot\canvas-led.cfg"
 # apps that fight OpenRGB over the same USB/SMBus devices
 $rivals = 'SignalRgb*', 'iCUE*', 'Razer Synapse*', 'RazerAppEngine', 'LightingService', 'MysticLight*', 'RGBFusion*'
@@ -18,7 +20,7 @@ function Done($code) { if (-not $Probe) { Read-Host "`nPress Enter to close" | O
 function Listening { $c = New-Object Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1', 6742); $true } catch { $false } finally { $c.Close() } }
 
 # ---- probe
-$hasOpenRGB = Test-Path $openrgb
+$hasOpenRGB = [bool]$openrgb
 $hasPawnIO = Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO   # kernel driver: not listed by Get-Service
 $running = @(Get-Process -Name $rivals -ErrorAction SilentlyContinue)
 $instances = @(Get-Process OpenRGB -ErrorAction SilentlyContinue).Count
@@ -37,16 +39,24 @@ if ($Probe) { exit [int][bool]$needed }
 
 # ---- fix
 trap { Write-Host "`n$_" -ForegroundColor Red; Done 1 }
-if (-not ($hasOpenRGB -and $hasPawnIO) -and -not (Get-Command winget -ErrorAction SilentlyContinue)) {
-  Write-Host "`nwinget is missing. Install 'App Installer' from the Microsoft Store, then run setup again." -ForegroundColor Red
-  Done 1
+if (-not ($hasOpenRGB -and $hasPawnIO)) {
+  # a release canvas-led.exe carries a trimmed OpenRGB and the PawnIO setup: unpack those (exit 2 = a lean build without them)
+  Write-Host "`nUnpacking the bundled OpenRGB and PawnIO..."
+  $p = Start-Process "$PSScriptRoot\canvas-led.exe" --install -PassThru; $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode   # not -Wait: it would also wait for the OpenRGB this starts
+  if ($code -eq 2) {
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+      Write-Host "`nwinget is missing. Install 'App Installer' from the Microsoft Store, then run setup again." -ForegroundColor Red
+      Done 1
+    }
+    foreach ($p in @(@{ id = 'OpenRGB.OpenRGB'; ok = $hasOpenRGB }, @{ id = 'namazso.PawnIO'; ok = $hasPawnIO })) {
+      if ($p.ok) { continue }
+      Write-Host "`nInstalling $($p.id)..."
+      winget install --id $p.id -e --silent --accept-package-agreements --accept-source-agreements
+    }
+  } elseif ($code) { throw "canvas-led.exe --install failed (exit $code)" }
 }
-foreach ($p in @(@{ id = 'OpenRGB.OpenRGB'; ok = $hasOpenRGB }, @{ id = 'namazso.PawnIO'; ok = $hasPawnIO })) {
-  if ($p.ok) { continue }
-  Write-Host "`nInstalling $($p.id)..."
-  winget install --id $p.id -e --silent --accept-package-agreements --accept-source-agreements
-}
-if (-not (Test-Path $openrgb)) { throw "OpenRGB did not install to $openrgb" }
+$openrgb = Find-OpenRGB
+if (-not $openrgb) { throw 'OpenRGB did not install' }
 if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
 
 # restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
