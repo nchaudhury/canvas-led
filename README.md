@@ -2,9 +2,9 @@
 
 A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. 
 
-- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~110 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
+- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~160 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
 - **Light on resources.**
-  - Visible: about 15% of one core at 60 fps with a full layout.
+  - Visible: about 8% of one core at 60 fps with a full layout.
   - Minimized: about 0% (only LED output keeps running).
   - About 20 MB of RAM.
 - **Smooth.** A high-resolution waitable timer paces frames evenly at a frame rate you set (10–144 fps).
@@ -28,6 +28,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt. It checks this PC an
 
 | Action | How |
 |---|---|
+| Select | Click it, or its row in the device list. Where devices overlap, click again to reach the one underneath |
 | Move | Drag (or arrow keys; hold Shift for steps of 10) |
 | Resize | Drag the selected item's bottom-right corner (width and height separately), or mouse wheel over an item |
 | Hide | `H` or the Hide button. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and press Show to bring it back |
@@ -35,7 +36,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt. It checks this PC an
 | Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
 | Pick a color | Click a color swatch: drag in the square and hue bar, or click a preset |
 | Undo | `Ctrl+Z` (placement and settings; strip length lives in OpenRGB and is not undone) |
-| Save / load a layout | **Save layout** / **Load layout** in the top bar, or `Ctrl+S` / `Ctrl+O` |
+| Save / load a layout | **Save** / **Load** above the canvas, or `Ctrl+S` / `Ctrl+O` |
 
 The layout also saves itself to `canvas-led.cfg` next to the exe.
 
@@ -62,7 +63,7 @@ python tools/import_signalrgb.py
 ## Build
 ```
 winget install zig.zig
-./build.ps1           # lean ~110 KB exe; uses an OpenRGB you installed
+./build.ps1           # lean ~160 KB exe; uses an OpenRGB you installed
 ./build.ps1 -Bundle   # standalone ~15 MB exe, as released
 ```
 

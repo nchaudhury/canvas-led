@@ -14,9 +14,9 @@
 | UI | Embedded browser engine | Plain Win32 + GDI, software renderer into one DIB |
 | Effects | HTML canvas pages | Analytic `color = f(u, v, t)` functions, evaluated only at LED positions |
 | Hardware | Own JS plugin per device | The **OpenRGB SDK server** (TCP 6742). Open source, and supports Razer, Corsair, Gigabyte Fusion 2 and ARGB controllers |
-| Size | Hundreds of MB | One exe of about 100 KB, no runtime |
+| Size | Hundreds of MB | One exe of about 160 KB, no runtime |
 
-**Why analytic effects:** device output never rasterizes a canvas. Each frame is one function call per LED, a few hundred evaluations, so CPU use is near zero when the window is minimized. The on-screen preview rasterizes the same function at half resolution, and only while the window is visible.
+**Why analytic effects:** device output never rasterizes a canvas. Each frame is one function call per LED, a few hundred evaluations, so CPU use is near zero when the window is minimized. The on-screen preview rasterizes the same function at quarter resolution, and only while the window is visible.
 
 ## OpenRGB wire protocol used (v4, little-endian, 16-byte `ORGB` header)
 1. Connect, then send `40 REQUEST_PROTOCOL_VERSION`. Use min(4, server version).
@@ -37,14 +37,21 @@
 - The layout is saved to `canvas-led.cfg` next to the exe, keyed by `device|location|zone`. Writes go to a temp file and are then renamed into place.
 
 ## Effects
-Solid, Rainbow Wave, Side to Side, Breathing and Spectrum Cycle. Controls are speed, brightness and two colors.
+Solid, Wave, Sweep, Breathe and Cycle. Controls are speed, brightness and two colors.
 
 ## Performance rules
 - Full repaints only on input. Animation ticks repaint just the canvas rectangle.
 - Frames come from a high-resolution waitable timer on an absolute schedule, at the frame rate the user picks (10–144, default 60). Both the hardware output and the preview update every frame.
 - No painting while minimized.
-- The preview samples the effect every 4 px and interpolates.
-- Label pixels are cached, so animation frames run no GDI text.
+- The preview samples the effect every 4 px and interpolates. Effects that do not vary down the canvas compute one row and copy it.
+- Name tags are rendered once into 8-bit masks and blended each frame, so animation frames run no GDI text.
+- Built with `-O2`: about 40 KB more than `-Os`, for roughly half the drawing time.
+
+## Overlapping devices
+- The canvas is painted in layers (shade, outlines, halos, LEDs, tags, selection), not device by device, so no device dims or hides another. The shade behind devices does not stack.
+- The selected device's LEDs are drawn last with a dark rim, because LEDs at one spot always share a color.
+- A name tag takes the first spot around its device that covers no other device or tag. With no free spot it shows on hover or selection only.
+- A click picks the device with the nearest LED. Clicking the selected device again steps to the one underneath.
 - Network I/O:
   - Connect and enumerate run on a short-lived thread.
   - The steady-state frame is a single non-allocating send.
