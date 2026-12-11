@@ -2,7 +2,7 @@
 
 A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. 
 
-- **One ~110 KB exe.** Plain C, Win32 and GDI, with no runtime, framework or installer.
+- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~110 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
 - **Light on resources.**
   - Visible: about 15% of one core at 60 fps with a full layout.
   - Minimized: about 0% (only LED output keeps running).
@@ -23,7 +23,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt. It checks this PC an
 
 ## Use
 1. Or by hand: install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. Canvas LED starts `OpenRGB.exe --server` itself if nothing is listening.
-2. Download `canvas-led.exe` from [Releases](https://github.com/nchaudhury/canvas-led/releases) (each zip ships with a `SHA256SUMS.txt`) or [build it](#build), then run it. Each OpenRGB zone appears as an item on the canvas.
+2. Download `canvas-led.exe` from [Releases](https://github.com/nchaudhury/canvas-led/releases) (`latest` is rebuilt on every push to main; each release ships a `SHA256SUMS.txt`) or [build it](#build), then run it. Each OpenRGB zone appears as an item on the canvas.
 3. Controls:
 
 | Action | How |
@@ -33,8 +33,11 @@ Double-click **`setup.cmd`** and accept the one UAC prompt. It checks this PC an
 | Hide | `H` or the Hide button. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and press Show to bring it back |
 | Rotate | `R` or the Rotate button |
 | Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
+| Pick a color | Click a color swatch: drag in the square and hue bar, or click a preset |
+| Undo | `Ctrl+Z` (placement and settings; strip length lives in OpenRGB and is not undone) |
+| Save / load a layout | **Save layout** / **Load layout** in the top bar, or `Ctrl+S` / `Ctrl+O` |
 
-The layout saves itself to `canvas-led.cfg` next to the exe.
+The layout also saves itself to `canvas-led.cfg` next to the exe.
 
 **RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
 
@@ -59,8 +62,12 @@ python tools/import_signalrgb.py
 ## Build
 ```
 winget install zig.zig
-./build.ps1
+./build.ps1           # lean ~110 KB exe; uses an OpenRGB you installed
+./build.ps1 -Bundle   # standalone ~15 MB exe, as released
 ```
+
+### Standalone exe
+`-Bundle` downloads pinned, checksummed OpenRGB 1.1 and PawnIO 2.2.0. It keeps only what `OpenRGB --server` loads (the GUI plugins, OpenGL and the DirectX shader compiler are dropped: 48.6 MB becomes 35 MB) and LZMS-compresses that into the exe (14.5 MB). On first run with no OpenRGB installed, Canvas LED asks once for admin. It then unpacks to `Program Files\Canvas LED\`, installs PawnIO if it is missing, and starts the server. An OpenRGB you installed yourself is still used first. Licenses: [THIRD-PARTY.md](THIRD-PARTY.md).
 
 ## Test without hardware
 ```

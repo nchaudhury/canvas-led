@@ -1,15 +1,13 @@
 name: CI
 on:
-  push:
-    branches: [main]
   pull_request:
-  workflow_call:   # release.yml builds through this same job
+  workflow_call:   # release.yml builds through this same job, on every push to main and on tags
 permissions:
   contents: read
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -17,8 +15,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - name: Build
-        run: ./build.ps1
+      - name: Build (standalone, with the trimmed OpenRGB and PawnIO inside)
+        run: ./build.ps1 -Bundle
       - name: Check Python tools compile
         run: python -m py_compile tools/import_signalrgb.py tools/mock_openrgb.py
       - name: Smoke test against the mock OpenRGB server
@@ -30,6 +28,16 @@ jobs:
           Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
           Get-Content mock.log
           exit $mock.ExitCode
+      - name: Unpack the bundle and start its OpenRGB (the runner is admin, like the UAC-elevated path)
+        run: |
+          $p = Start-Process ./canvas-led.exe --install -PassThru; $null = $p.Handle; $p.WaitForExit()   # not -Wait: that also waits for the OpenRGB it starts
+          if ($p.ExitCode) { throw "canvas-led.exe --install exited $($p.ExitCode)" }
+          if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { "::warning::PawnIO did not install on this runner" }
+          for ($t = 0; $t -lt 30; $t++) {
+            $c = New-Object Net.Sockets.TcpClient
+            try { $c.Connect('127.0.0.1', 6742); 'bundled OpenRGB SDK server is up'; exit 0 } catch { Start-Sleep 1 } finally { $c.Close() }
+          }
+          throw 'bundled OpenRGB did not start its SDK server on 6742'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: canvas-led
@@ -37,4 +45,5 @@ jobs:
             canvas-led.exe
             README.md
             LICENSE
+            THIRD-PARTY.md
           if-no-files-found: error
