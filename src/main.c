@@ -10,7 +10,6 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commdlg.h>
-#include <dwmapi.h>
 #include <shellapi.h>
 #include <math.h>
 #include <stdint.h>
@@ -331,6 +330,10 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
   return ncol;
 }
 
+static void free_net(Net *n) {
+  for (int k = 0; k < n->nitems; k++) { free(n->items[k].gx); free(n->items[k].gy); free(n->items[k].col); free(n->items[k].lpx); }
+  free(n->items); free(n->ctrls); free(n->frame); free(n->prev);
+}
 static DWORD WINAPI net_thread(LPVOID hwnd) {
   Net *n = calloc(1, sizeof *n);
   SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -348,6 +351,7 @@ static DWORD WINAPI net_thread(LPVOID hwnd) {
   memcpy(&cnt, b, 4); free(b);
   if (cnt > 256) goto fail;
   n->nctrl = (int)cnt; n->ctrls = calloc(cnt + 1, sizeof(Ctrl));
+  if (!n->ctrls) goto fail;
   for (uint32_t i = 0; i < cnt; i++) {
     if (!send_pkt(s, i, 1, &proto, proto ? 4 : 0) || !(b = recv_pkt(s, 1, &len))) goto fail;
     n->ctrls[i].n = parse_ctrl(n, s, (int)i, b, len, proto); free(b);
@@ -355,6 +359,7 @@ static DWORD WINAPI net_thread(LPVOID hwnd) {
   // Prebuild one buffer holding an UPDATELEDS packet per controller: each frame is a single send().
   for (int i = 0; i < n->nctrl; i++) if (n->ctrls[i].n) { n->ctrls[i].off = n->frame_len; n->frame_len += 22 + 4u * n->ctrls[i].n; }
   n->frame = calloc(n->frame_len + 1, 1); n->prev = calloc(n->frame_len + 1, 1);
+  if (!n->frame || !n->prev) goto fail;
   for (int i = 0; i < n->nctrl; i++) if (n->ctrls[i].n) {
     uint8_t *p = n->frame + n->ctrls[i].off; uint32_t ds = 6 + 4u * n->ctrls[i].n, id = 1050, dev = i; uint16_t nc = (uint16_t)n->ctrls[i].n;
     memcpy(p, "ORGB", 4); memcpy(p + 4, &dev, 4); memcpy(p + 8, &id, 4); memcpy(p + 12, &ds, 4); memcpy(p + 16, &ds, 4); memcpy(p + 20, &nc, 2);
@@ -365,15 +370,11 @@ static DWORD WINAPI net_thread(LPVOID hwnd) {
   return 0;
 fail:
   if (s != INVALID_SOCKET) closesocket(s);
-  if (n) { for (int k = 0; k < n->nitems; k++) { free(n->items[k].gx); free(n->items[k].gy); free(n->items[k].col); } free(n->items); free(n->ctrls); free(n); }
+  if (n) { free_net(n); free(n); }
   PostMessageW(hwnd, WM_NET, 0, 0);
   return 0;
 }
 
-static void free_net(Net *n) {
-  for (int k = 0; k < n->nitems; k++) { free(n->items[k].gx); free(n->items[k].gy); free(n->items[k].col); free(n->items[k].lpx); }
-  free(n->items); free(n->ctrls); free(n->frame); free(n->prev);
-}
 static void net_close(void) {
   if (G.net.s != INVALID_SOCKET) { closesocket(G.net.s); G.net.s = INVALID_SOCKET; G.full = 1; }
   G.last_try = GetTickCount();
@@ -444,8 +445,10 @@ static void resize_zone(Item *it, int delta) {  // ARGB strip length lives in Op
 static void launch_openrgb(void) {  // once per session: start an installed OpenRGB as a headless SDK server
   if (G.launched) return;
   G.launched = 1;
-  wchar_t exe[MAX_PATH];
-  ExpandEnvironmentStringsW(L"%ProgramFiles%\\OpenRGB\\OpenRGB.exe", exe, MAX_PATH);
+  // Program Files from HKLM (admin-writable only), never %ProgramFiles%: the caller controls our environment and this runs elevated
+  wchar_t exe[MAX_PATH + 32]; DWORD sz = MAX_PATH * sizeof(wchar_t);
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir", RRF_RT_REG_SZ, NULL, exe, &sz)) return;
+  wcscat(exe, L"\\OpenRGB\\OpenRGB.exe");
   if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return;
   // elevated: RAM and other SMBus devices are only visible to an admin OpenRGB (one UAC prompt)
   ShellExecuteW(G.hwnd, L"runas", exe, L"--server --noautoconnect", NULL, SW_SHOWMINNOACTIVE);
@@ -760,8 +763,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_CREATE: {
     G.hwnd = hwnd; G.s = GetDpiForWindow(hwnd) / 96.f;
     BOOL dark = TRUE; COLORREF cap = cref(C_BG);
-    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof dark);      // DWMWA_USE_IMMERSIVE_DARK_MODE
-    DwmSetWindowAttribute(hwnd, 35, &cap, sizeof cap);        // DWMWA_CAPTION_COLOR (Win11)
+    // dwmapi is not a KnownDLL: load it from System32 only, so a planted dwmapi.dll next to the exe never runs
+    HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HRESULT (WINAPI *set_attr)(HWND, DWORD, LPCVOID, DWORD) = dwm ? (void *)GetProcAddress(dwm, "DwmSetWindowAttribute") : NULL;
+    if (set_attr) {
+      set_attr(hwnd, 20, &dark, sizeof dark);                 // DWMWA_USE_IMMERSIVE_DARK_MODE
+      set_attr(hwnd, 35, &cap, sizeof cap);                   // DWMWA_CAPTION_COLOR (Win11)
+    }
     G.mdc = CreateCompatibleDC(NULL); SetBkMode(G.mdc, TRANSPARENT);
     make_fonts();
     HANDLE th = CreateThread(NULL, 0, pace_thread, hwnd, 0, NULL);
