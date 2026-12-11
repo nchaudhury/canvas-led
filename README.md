@@ -1,6 +1,6 @@
 # Canvas LED
 
-A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. It works like SignalRGB's layout canvas, without the bloat.
+A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. 
 
 - **One ~95 KB exe.** Plain C, Win32 and GDI, with no runtime, framework or installer.
 - **Light on resources.**
