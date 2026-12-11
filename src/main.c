@@ -11,6 +11,7 @@
 #include <windowsx.h>
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -443,13 +444,11 @@ static void resize_zone(Item *it, int delta) {  // ARGB strip length lives in Op
 static void launch_openrgb(void) {  // once per session: start an installed OpenRGB as a headless SDK server
   if (G.launched) return;
   G.launched = 1;
-  wchar_t exe[MAX_PATH], cmd[MAX_PATH + 40];
+  wchar_t exe[MAX_PATH];
   ExpandEnvironmentStringsW(L"%ProgramFiles%\\OpenRGB\\OpenRGB.exe", exe, MAX_PATH);
   if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return;
-  swprintf(cmd, MAX_PATH + 40, L"\"%ls\" --server --noautoconnect", exe);
-  STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi;
-  si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-  if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+  // elevated: RAM and other SMBus devices are only visible to an admin OpenRGB (one UAC prompt)
+  ShellExecuteW(G.hwnd, L"runas", exe, L"--server --noautoconnect", NULL, SW_SHOWMINNOACTIVE);
 }
 
 // Evaluate the effect at every LED and write the frame; send to OpenRGB if anything changed.

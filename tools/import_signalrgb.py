@@ -147,13 +147,17 @@ def main():
     items, shapes, report = [], [], []
     for c in ctrls:
         m = re.search(r"VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", c["loc"], re.I)
-        if not m: report.append(f"  no USB id, left for auto-placement: {c['name']}"); continue
-        vid, pid = m.group(1).lower(), m.group(2).lower()
-        if f"{vid}:{pid}" in SKIP: continue
-        cands = sorted(i for i in sig_ids if i.lower().startswith(f"{vid}:{pid}:") and i.count(":") == 2)
-        if not cands: report.append(f"  not in SignalRGB: {c['name']}"); continue
-        sid = next((i for i in cands if c["serial"] and i.split(":")[2] == c["serial"]), None) \
-            or next((i for i in cands if i in layout), cands[0])
+        smb = re.search(r"address 0x([0-9A-F]+)", c["loc"], re.I)
+        if m:
+            vid, pid = m.group(1).lower(), m.group(2).lower()
+            if f"{vid}:{pid}" in SKIP: continue
+            cands = sorted(i for i in sig_ids if i.lower().startswith(f"{vid}:{pid}:") and i.count(":") == 2)
+            if not cands: report.append(f"  not in SignalRGB: {c['name']}"); continue
+            sid = next((i for i in cands if c["serial"] and i.split(":")[2] == c["serial"]), None) \
+                or next((i for i in cands if i in layout), cands[0])
+        elif smb and f"I2CBUS:{int(smb.group(1), 16)}" in sig_ids:   # SMBus devices (RAM): SignalRGB keys them by address
+            vid = pid = None; sid = f"I2CBUS:{int(smb.group(1), 16)}"
+        else: report.append(f"  no USB/SMBus id in SignalRGB, left for auto-placement: {c['name']}"); continue
         if not enabled(sid): report.append(f"  disabled in SignalRGB, left for auto-placement: {c['name']}"); continue
         base = f"{clean(c['name'])}|{clean(c['loc'])}"
         channels = {k: as_json(v) for k, v in devices.get(sid, {}).items() if isinstance(v, str) and v.startswith("[")}
@@ -180,7 +184,15 @@ def main():
                     sx, sy = p[2]; x, y, q = place(p[0], p[1], w * sx, h * sy, p[3])
                     items.append((x, y, sx, sy, q, f"{zkey}#{k}"))
                 report.append(f"  {c['name']} / {z['name']} #{k}: {name} ({n} LEDs)")
-        p, size = pose(sid), plugin_size(vid, pid)
+        p, size = pose(sid), plugin_size(vid, pid) if vid else None
+        if len(plain) == 1 and plain[0]["h"] == 1 and plain[0]["w"] > 1 and (size is None or size == (1, plain[0]["w"])):
+            # A strip SignalRGB models vertically (RAM sticks: 1 x n). Our grid is n x 1, so swap the scales and add a quarter turn.
+            z = plain[0]; size = (1, z["w"])
+            if p and p[2]:
+                x, y, q = place(p[0], p[1], p[2][0], z["w"] * p[2][1], p[3])
+                items.append((x, y, p[2][1], p[2][0], (q + 1) % 4, f"{base}|{clean(z['name'])}"))
+                report.append(f"  {c['name']} ({sid}): {z['w']} LEDs placed as in SignalRGB")
+            plain = []
         if plain and p and p[2] and size:
             W0, H0 = size[0] * p[2][0], size[1] * p[2][1]
             for i, z in enumerate(plain):   # the zones share the device's box, side by side
