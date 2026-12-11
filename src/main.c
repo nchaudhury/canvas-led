@@ -855,10 +855,9 @@ static void paint_all(void) {
     for (int x = S(4); x < rw(G.sw1) - S(4); x++) fill(G.sw1.left + x, G.sw1.top + S(4), 1, rh(G.sw1) - S(8), hue((float)x / rw(G.sw1)));
   button(G.rbw, G.hover == 302, G.rainbow);
   for (int r = 0; r < list_rows() && G.list_first + r < G.net.nitems; r++) {
-    int i = G.list_first + r, y = G.list.top + r * G.row_h; Item *it = &G.net.items[i];
+    int i = G.list_first + r, y = G.list.top + r * G.row_h;
     if (i == G.sel) { rrect(G.list.left, y, rw(G.list), G.row_h - S(2), S(6), C_RAISE); rrect(G.list.left + S(6), y + S(9), S(3), G.row_h - S(20), S(1), C_ACCENT); }
     else if (G.hover == 1000 + i) rrect(G.list.left, y, rw(G.list), G.row_h - S(2), S(6), C_HOVER);
-    rrect(G.list.left + S(16), y + (G.row_h - S(2)) / 2 - S(4), S(8), S(8), S(4), it->n && !it->hidden ? it->col[0] : 0x3b424d);
   }
   if (G.sel >= 0) {
     button(G.rotbtn, G.hover == 400, 0);
@@ -889,7 +888,7 @@ static void paint_all(void) {
     int i = G.list_first + r, y = G.list.top + r * G.row_h; Item *it = &G.net.items[i];
     if (it->hidden) wcscpy(b, L"hidden"); else swprintf(b, 160, L"%d", it->n);
     txt(G.f_small, C_DIM, G.list.left, y, rw(G.list) - S(12), G.row_h - S(2), b, DT_RIGHT);
-    txt(G.f_ui, it->hidden ? C_DIM : i == G.sel ? C_TEXT : 0xc4c9d2, G.list.left + S(32), y, rw(G.list) - S(84), G.row_h - S(2), it->name, DT_END_ELLIPSIS);
+    txt(G.f_ui, it->hidden ? C_DIM : i == G.sel ? C_TEXT : 0xc4c9d2, G.list.left + S(18), y, rw(G.list) - S(70), G.row_h - S(2), it->name, DT_END_ELLIPSIS);
   }
   if (G.list_first + list_rows() < G.net.nitems)
     txt(G.f_small, C_DIM, G.list.left, G.list.bottom - S(4), rw(G.list), S(14), L"scroll for more", DT_CENTER);
@@ -1037,7 +1036,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_SIZE:
-    if (LOWORD(lp) && HIWORD(lp)) { make_buffer(LOWORD(lp), HIWORD(lp)); layout(); }
+    // the whole layout moves with the size: repaint all of it now, not just the newly exposed strip, so a live resize never shows stale pieces
+    if (LOWORD(lp) && HIWORD(lp)) { make_buffer(LOWORD(lp), HIWORD(lp)); layout(); InvalidateRect(hwnd, NULL, FALSE); UpdateWindow(hwnd); }
     return 0;
   case WM_DPICHANGED: {
     RECT *r = (RECT *)lp; G.s = HIWORD(wp) / 96.f; make_fonts();
