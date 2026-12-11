@@ -1,0 +1,67 @@
+# One-click setup: probes this PC, installs or fixes what Canvas LED needs, then starts it.
+#   setup.cmd          probe and fix (one UAC prompt), then start Canvas LED
+#   setup.cmd -Probe   report only, change nothing; exit code 1 if anything needs fixing
+param([switch]$Probe)
+$ErrorActionPreference = 'Stop'
+$openrgb = "$env:ProgramFiles\OpenRGB\OpenRGB.exe"   # the path canvas-led.exe launches (launch_openrgb in src/main.c)
+$cfg = "$PSScriptRoot\canvas-led.cfg"
+# apps that fight OpenRGB over the same USB/SMBus devices
+$rivals = 'SignalRgb*', 'iCUE*', 'Razer Synapse*', 'RazerAppEngine', 'LightingService', 'MysticLight*', 'RGBFusion*'
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+if (-not $Probe -and -not $admin) {
+  Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+  exit
+}
+function Line($ok, $text) { Write-Host ('  ' + $(if ($ok) { 'ok   ' } else { 'fix  ' }) + $text) -ForegroundColor $(if ($ok) { 'Green' } else { 'Yellow' }) }
+function Done($code) { if (-not $Probe) { Read-Host "`nPress Enter to close" | Out-Null }; exit $code }
+function Listening { $c = New-Object Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1', 6742); $true } catch { $false } finally { $c.Close() } }
+
+# ---- probe
+$hasOpenRGB = Test-Path $openrgb
+$hasPawnIO = Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO   # kernel driver: not listed by Get-Service
+$running = @(Get-Process -Name $rivals -ErrorAction SilentlyContinue)
+$instances = @(Get-Process OpenRGB -ErrorAction SilentlyContinue).Count
+$import = (Test-Path HKCU:\Software\WhirlwindFX\SignalRgb) -and -not (Test-Path $cfg)
+$python = (Get-Command py, python -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+
+Write-Host "`nCanvas LED setup`n"
+Line $hasOpenRGB 'OpenRGB installed (talks to your devices)'
+# always wanted: RAM and many motherboards sit on SMBus, which OpenRGB cannot even see without it
+Line $hasPawnIO 'PawnIO driver installed (RAM and other SMBus devices)'
+Line (-not $running) ('No rival RGB apps running' + $(if ($running) { ': ' + (($running.Name | Sort-Object -Unique) -join ', ') }))
+Line ($instances -le 1) "One OpenRGB at most ($instances running)"
+if ($import) { Line ([bool]$python) ('SignalRGB layout found, will be imported' + $(if (-not $python) { ' (needs Python: skipped)' })) }
+$needed = -not ($hasOpenRGB -and $hasPawnIO) -or $running -or $instances -gt 1
+if ($Probe) { exit [int][bool]$needed }
+
+# ---- fix
+trap { Write-Host "`n$_" -ForegroundColor Red; Done 1 }
+if (-not ($hasOpenRGB -and $hasPawnIO) -and -not (Get-Command winget -ErrorAction SilentlyContinue)) {
+  Write-Host "`nwinget is missing. Install 'App Installer' from the Microsoft Store, then run setup again." -ForegroundColor Red
+  Done 1
+}
+foreach ($p in @(@{ id = 'OpenRGB.OpenRGB'; ok = $hasOpenRGB }, @{ id = 'namazso.PawnIO'; ok = $hasPawnIO })) {
+  if ($p.ok) { continue }
+  Write-Host "`nInstalling $($p.id)..."
+  winget install --id $p.id -e --silent --accept-package-agreements --accept-source-agreements
+}
+if (-not (Test-Path $openrgb)) { throw "OpenRGB did not install to $openrgb" }
+if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
+
+# restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
+Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep 1
+Write-Host "`nStarting OpenRGB as administrator..."
+Start-Process $openrgb '--server --noautoconnect' -WindowStyle Minimized
+$t = 0; while (-not (Listening) -and $t++ -lt 30) { Start-Sleep 1 }
+if (-not (Listening)) { throw 'OpenRGB SDK server did not start on port 6742' }
+
+if ($import -and $python) {
+  Write-Host 'Importing your SignalRGB layout...'
+  & $python "$PSScriptRoot\tools\import_signalrgb.py" $cfg
+}
+Start-Process "$PSScriptRoot\canvas-led.exe"
+Write-Host "`nDone. Canvas LED is running." -ForegroundColor Green
+Write-Host 'Keep SignalRGB, iCUE and Synapse closed (or off at startup) while you use it.'
+Done 0

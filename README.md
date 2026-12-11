@@ -10,8 +10,19 @@ A small, fast RGB lighting app for Windows. You place your LED strips, fans and 
 - **Smooth.** A high-resolution waitable timer paces frames evenly at a frame rate you set (10–144 fps).
 - **Hardware via [OpenRGB](https://openrgb.org).** OpenRGB is open source and already supports Razer, Corsair, Gigabyte, ARGB controllers, RAM and more. Canvas LED talks to its SDK server on `127.0.0.1:6742`.
 
+## Setup in one click
+Double-click **`setup.cmd`** and accept the one UAC prompt. It checks this PC and fixes only what is missing:
+
+- installs OpenRGB and the PawnIO driver (through winget),
+- closes SignalRGB, iCUE, Synapse and other RGB apps that fight over the same devices,
+- restarts OpenRGB as one elevated SDK server,
+- imports your SignalRGB layout if you have one and no `canvas-led.cfg` yet (needs Python),
+- starts Canvas LED.
+
+`setup.cmd -Probe` only reports what it would fix and changes nothing.
+
 ## Use
-1. Install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. Canvas LED starts `OpenRGB.exe --server` itself if nothing is listening.
+1. Or by hand: install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. Canvas LED starts `OpenRGB.exe --server` itself if nothing is listening.
 2. Run `canvas-led.exe`. Each OpenRGB zone appears as an item on the canvas.
 3. Controls:
 
