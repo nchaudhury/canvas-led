@@ -1,0 +1,59 @@
+# Canvas LED: research notes and plan
+
+## What SignalRGB does (from its docs and open plugin repo)
+- **Effects** are HTML pages drawn into a small canvas, about 320x200 in the docs example.
+- **Devices** are rectangles on that canvas. Each one has an integer LED grid (`Size()`, `LedPositions()`) and a scale, and the user can move, resize and rotate it.
+- **Sampling:** every frame a device plugin calls `device.color(x, y)` once per LED. This looks like a point sample of the canvas at the LED's transformed position.
+- **Hardware:** per-device JS plugins write raw HID feature or output reports. RAM uses SMBus. ARGB channels have user-chosen LED counts.
+- **Frame rate:** 30 ms by default (about 33 FPS).
+- **Where the bloat comes from:** a Chromium/Qt shell that runs HTML effects, plus a plugin VM, cloud, store, game integrations and so on.
+
+## What Canvas LED does instead
+| Concern | SignalRGB | Canvas LED |
+|---|---|---|
+| UI | Embedded browser engine | Plain Win32 + GDI, software renderer into one DIB |
+| Effects | HTML canvas pages | Analytic `color = f(u, v, t)` functions, evaluated only at LED positions |
+| Hardware | Own JS plugin per device | The **OpenRGB SDK server** (TCP 6742). Open source, and supports Razer, Corsair, Gigabyte Fusion 2 and ARGB controllers |
+| Size | Hundreds of MB | One exe of about 100 KB, no runtime |
+
+**Why analytic effects:** device output never rasterizes a canvas. Each frame is one function call per LED, a few hundred evaluations, so CPU use is near zero when the window is minimized. The on-screen preview rasterizes the same function at half resolution, and only while the window is visible.
+
+## OpenRGB wire protocol used (v4, little-endian, 16-byte `ORGB` header)
+1. Connect, then send `40 REQUEST_PROTOCOL_VERSION`. Use min(4, server version).
+2. `50 SET_CLIENT_NAME`, then `0 REQUEST_CONTROLLER_COUNT`.
+3. `1 REQUEST_CONTROLLER_DATA` for each controller: parse the zones (name, type, count, matrix map) and the LED/color counts.
+4. `1100 SETCUSTOMMODE`, plus `1101 UPDATEMODE` with the parsed "Direct" mode. OpenRGB 0.9 does not apply SETCUSTOMMODE by itself.
+5. Each frame: one `1050 UPDATELEDS` packet per controller. All packets go out in a single `send()`, and only when the colors changed (plus a 1 s keepalive).
+6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. Any unsolicited packet from the server (`100 DEVICE_LIST_UPDATED`) triggers a re-enumeration.
+
+## Model
+- The canvas is 320 x 200 units, the same as SignalRGB, so layouts import 1:1.
+- **Each OpenRGB zone is one canvas item**, so ARGB headers and motherboard zones move independently, as they do in SignalRGB. A zone can be split into **components** (fans, strips) that are chained on one ARGB channel. Each component has its own LED shape and placement and is stored as `shape` lines in the config.
+- **LED grid per zone type:**
+  - Linear zone: an n x 1 grid.
+  - Matrix zone: the OpenRGB matrix map.
+  - Single zone: 1 x 1.
+- An item has a position, separate X and Y scales and a rotation in 90° steps.
+- The layout is saved to `canvas-led.cfg` next to the exe, keyed by `device|location|zone`. Writes go to a temp file and are then renamed into place.
+
+## Effects
+Solid, Rainbow Wave, Side to Side, Breathing and Spectrum Cycle. Controls are speed, brightness and two colors.
+
+## Performance rules
+- Full repaints only on input. Animation ticks repaint just the canvas rectangle.
+- Frames come from a high-resolution waitable timer on an absolute schedule, at the frame rate the user picks (10–144, default 60). Both the hardware output and the preview update every frame.
+- No painting while minimized.
+- The preview samples the effect every 4 px and interpolates.
+- Label pixels are cached, so animation frames run no GDI text.
+- Network I/O:
+  - Connect and enumerate run on a short-lived thread.
+  - The steady-state frame is a single non-allocating send.
+- No heap allocation per frame.
+
+## Out of scope (deliberately)
+Game integrations, a plugin store, macros, cooling, monitoring, an HTML effect engine, and accounts.
+
+## Testing
+`tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB and motherboard controllers.
+
+It asserts that every UPDATELEDS payload is well formed, that its color count matches the controller, and that it handles RESIZEZONE. It reports packets received and FPS.

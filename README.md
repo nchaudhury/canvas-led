@@ -1,0 +1,55 @@
+# Canvas LED
+
+A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. It works like SignalRGB's layout canvas, without the bloat.
+
+- **One ~95 KB exe.** Plain C, Win32 and GDI, with no runtime, framework or installer.
+- **Light on resources.**
+  - Visible: about 15% of one core at 60 fps with a full layout.
+  - Minimized: about 0% (only LED output keeps running).
+  - About 20 MB of RAM.
+- **Smooth.** A high-resolution waitable timer paces frames evenly at a frame rate you set (10–144 fps).
+- **Hardware via [OpenRGB](https://openrgb.org).** OpenRGB is open source and already supports Razer, Corsair, Gigabyte, ARGB controllers, RAM and more. Canvas LED talks to its SDK server on `127.0.0.1:6742`.
+
+## Use
+1. Install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. Canvas LED starts `OpenRGB.exe --server` itself if nothing is listening.
+2. Run `canvas-led.exe`. Each OpenRGB zone appears as an item on the canvas.
+3. Controls:
+
+| Action | How |
+|---|---|
+| Move | Drag (or arrow keys; hold Shift for steps of 10) |
+| Resize | Mouse wheel over an item |
+| Rotate | `R` or the Rotate button |
+| Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
+
+The layout saves itself to `canvas-led.cfg` next to the exe.
+
+**RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
+
+## Import a SignalRGB layout
+SignalRGB uses the same 320×200 canvas, so layouts carry over 1:1. That includes ARGB fan and strip components with their LED shapes and channel lengths. With OpenRGB running and Canvas LED closed:
+
+```
+python tools/import_signalrgb.py
+```
+
+## Build
+```
+winget install zig.zig
+./build.ps1
+```
+
+## Test without hardware
+```
+python tools/mock_openrgb.py 15     # fake OpenRGB server; asserts every packet the app sends
+```
+
+## How it works
+Read [docs/PLAN.md](docs/PLAN.md) for the research notes and design.
+
+**Effects** are pure functions `color = f(u, v, t)`. Every frame the app evaluates the effect once per LED, at that LED's canvas position, and sends one `UPDATELEDS` packet per controller in a single `send()`. The packets go only when something changed, plus a 1 s keepalive.
+
+**The on-screen preview** samples the same function and is skipped entirely while the window is minimized.
+
+## License
+MIT
