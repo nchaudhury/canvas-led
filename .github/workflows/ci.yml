@@ -54,6 +54,7 @@ jobs:
           if ($s.State -ne 'Running' -or $s.StartMode -ne 'Auto') { throw "OpenRGB service: $($s.State) $($s.StartMode)" }
           if ($s.PathName -notlike '"*\Canvas LED\OpenRGB-*\OpenRGB.exe"') { throw "service path is not quoted or not ours: $($s.PathName)" }
           if (@(Get-Process OpenRGB).Count -ne 1) { throw 'more than one OpenRGB' }
+          if (-not (sc.exe qprivs OpenRGB | Select-String SeCreateGlobalPrivilege)) { throw 'the OpenRGB service still has every right' }
           'bundled OpenRGB service is up, loopback only'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
