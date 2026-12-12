@@ -33,6 +33,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 | Move | Drag, or click it on the canvas and use the arrow keys (hold Shift for steps of 10) |
 | Resize | Drag the selected item's bottom-right corner (width and height separately), or mouse wheel over an item |
 | Hide | `H` or the Hide button. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and press Show to bring it back |
+| Give a device its own static color | Select it and press **Color**, then pick one or switch off **Follow the effect**. Handy for LEDs that can only be on or off, which blink where an effect fades |
 | Rotate | `R` or the Rotate button |
 | Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
 | Pick an effect | Click a tile: Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle or Fire |
