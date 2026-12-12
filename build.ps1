@@ -1,5 +1,5 @@
 # Builds canvas-led.exe with Zig's bundled clang (winget install zig.zig). No other dependencies.
-#   ./build.ps1           lean exe (~175 KB); uses an OpenRGB you installed yourself
+#   ./build.ps1           lean exe (~160 KB); uses an OpenRGB you installed yourself
 #   ./build.ps1 -Bundle   standalone exe: also carries a trimmed OpenRGB and the PawnIO setup, unpacked on first run
 param([switch]$Bundle)
 $ErrorActionPreference = 'Stop'
