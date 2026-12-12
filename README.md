@@ -28,8 +28,9 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 
 | Action | How |
 |---|---|
-| Select | Click it, or its row in the device list. Where devices overlap, click again to reach the one underneath |
-| Move | Drag (or arrow keys; hold Shift for steps of 10) |
+| Select | Click it, or its row in the device list, where Up / Down then step through the devices. Where devices overlap, click again to reach the one underneath |
+| Find the real device | Click it on the canvas: it blinks blue 5 times while every other LED is off |
+| Move | Drag, or click it on the canvas and use the arrow keys (hold Shift for steps of 10) |
 | Resize | Drag the selected item's bottom-right corner (width and height separately), or mouse wheel over an item |
 | Hide | `H` or the Hide button. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and press Show to bring it back |
 | Rotate | `R` or the Rotate button |
