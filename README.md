@@ -2,7 +2,7 @@
 
 A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. 
 
-- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~160 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
+- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~170 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
 - **Light on resources.**
   - Visible: about 8% of one core at 60 fps with a full layout.
   - Minimized: about 0% (only LED output keeps running).
@@ -30,15 +30,17 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 |---|---|
 | Select | Click it, or its row in the device list, where Up / Down then step through the devices. Where devices overlap, click again to reach the one underneath |
 | Select several | `Ctrl`+click them, on the canvas or in the device list, or drag a box around them from an empty spot. Move, resize and hide then work on all of them at once and keep their arrangement; `Esc` deselects |
+| Edit a device | Click it: its properties open at the bottom of the panel. Drag a number sideways, use the mouse wheel over it, or click it and type (`Enter` keeps it, `Tab` goes to the next, `Esc` cancels). X and Y are its place on the 320×200 canvas, W and H its size. The ✕ or `Esc` closes them |
+| Make room in the panel | Click the **Effects**, **Effect settings** or **Devices** header to fold it. The panel scrolls, and what you folded stays folded after a restart |
 | Find the real device | Click it on the canvas: it blinks blue 5 times while every other LED is off |
 | Move | Drag, or click it on the canvas and use the arrow keys (hold Shift for steps of 10) |
 | Resize | Drag the selected item's bottom-right corner (width and height separately), or mouse wheel over an item |
-| Hide | `H` or the Hide button. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and press Show to bring it back |
-| Give a device its own static color | Select it and press **Color**, then pick one or switch off **Follow the effect**. Handy for LEDs that can only be on or off, which blink where an effect fades |
-| Rotate | `R` or the Rotate button |
-| Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
+| Hide | `H`, or switch off **Visible** in its properties. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and switch it back on |
+| Give a device its own static color | Select it and click the **Color** box in its properties, then pick one, or switch off **Follow effect**. Handy for LEDs that can only be on or off, which blink where an effect fades |
+| Rotate | `R`, or pick the angle in its properties |
+| Set ARGB strip length | `+` / `−`, also in its properties (stored in OpenRGB) |
 | Pick an effect | Click a tile: Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire or Ocean Wave |
-| Save a look for an effect | **Preset 1–4**, next to the Effect title. Each effect has its own four. All of its settings (not the frame rate, which is shared) save themselves into the selected preset as you change them, and the effect comes back with the preset you last used |
+| Save a look for an effect | **Preset 1–4**, at the top of the effect settings. Each effect has its own four. All of its settings (not the frame rate, which is shared) save themselves into the selected preset as you change them, and the effect comes back with the preset you last used |
 | Shape the effect | The sliders under Frame rate, such as the comet's **Size** and **Fade** ([all of them](#effects)) |
 | Set the direction | **Direction**, 0–360° (0 is right, 90 is up), for Wave, Sweep, Comet, Fire and Ocean Wave. Drag it, or use the mouse wheel over it for 1° steps (hold Shift for 10°). Sweep can also run **One way**; Cycle, Ripple and Spin have **Reverse** |
 | Move the center | **Center X** / **Center Y**, for Ripple and Spin |
@@ -88,7 +90,7 @@ python tools/import_signalrgb.py
 ## Build
 ```
 winget install zig.zig
-./build.ps1           # lean ~160 KB exe; uses an OpenRGB you installed
+./build.ps1           # lean ~170 KB exe; uses an OpenRGB you installed
 ./build.ps1 -Bundle   # standalone ~15 MB exe, as released
 ```
 

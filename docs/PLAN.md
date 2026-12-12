@@ -14,7 +14,7 @@
 | UI | Embedded browser engine | Plain Win32 + GDI, software renderer into one DIB |
 | Effects | HTML canvas pages | Analytic `color = f(u, v, t)` functions, evaluated only at LED positions |
 | Hardware | Own JS plugin per device | The **OpenRGB SDK server** (TCP 6742). Open source, and supports Razer, Corsair, Gigabyte Fusion 2 and ARGB controllers |
-| Size | Hundreds of MB | One exe of about 160 KB, no runtime |
+| Size | Hundreds of MB | One exe of about 170 KB, no runtime |
 
 **Why analytic effects:** device output never rasterizes a canvas. Each frame is one function call per LED, a few hundred evaluations, so CPU use is near zero when the window is minimized. The on-screen preview rasterizes the same function at quarter resolution, and only while the window is visible.
 
@@ -46,6 +46,7 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 
 ## Performance rules
 - Full repaints only on input. Animation ticks repaint just the canvas rectangle.
+- Effect tiles are kept as pixels and redrawn only when a setting of that effect changes. Folded or scrolled-away cards draw nothing.
 - Frames come from a high-resolution waitable timer on an absolute schedule, at the frame rate the user picks (10–144, default 60). Both the hardware output and the preview update every frame.
 - No painting while minimized.
 - The preview samples the effect every 4 px and interpolates. Effects that do not vary down the canvas compute one row and copy it.
@@ -53,6 +54,11 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 - Built with `-O2`, for roughly half the drawing time of `-Os`. Code that does not run every frame is built small instead (`SMALL_BEGIN` / `SMALL_END` in `main.c`), which saves about 20 KB.
 - LEDs are computed and sent only by the frame clock, and drags repaint with it too, so a 1000 Hz mouse does not add work.
 - The glow around LEDs is drawn four pixels at a time with SSE2.
+
+## Panel
+- Three cards that fold (Effects, Effect settings, Devices) scroll as one. Which are folded is a `closed` line in `canvas-led.cfg`, not in layout files.
+- The selection's properties sit below them in a card of their own, so opening one never moves the list under the pointer. X, Y, W and H act on the box around the selection, so they work on several devices too.
+- `layout()` places everything, and runs before each full paint. Contents of a folded card go far off screen instead of being special-cased.
 
 ## Overlapping devices
 - The canvas is painted in layers (shade, outlines, halos, LEDs, tags, selection), not device by device, so no device dims or hides another. The shade behind devices does not stack.
@@ -68,7 +74,7 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 Game integrations, a plugin store, macros, cooling, monitoring, an HTML effect engine, and accounts.
 
 ## Testing
-`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets and how layout files store them.
+`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets, how layout files store them, and the panel.
 
 `tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB and motherboard controllers.
 
