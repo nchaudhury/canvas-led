@@ -4,23 +4,40 @@ A small, fast RGB lighting app for Windows. You place your LED strips, fans and 
 
 - **One exe, nothing to install.** Plain C, Win32 and GDI, with no framework or installer, on the C runtime that is part of Windows 10 and 11. The app itself is ~110 KB. The standalone exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
 - **Light on resources.**
-  - Visible: about 8% of one core at 60 fps with a full layout.
-  - Minimized: about 0% (only LED output keeps running).
+  - Visible: about 6% of one core at 50 fps with a full layout.
   - Covered by other windows: about 1% (LED output keeps running).
+  - Minimized or in the tray: under 1% (LED output keeps running).
   - About 20 MB of RAM.
 - **Smooth.** A high-resolution waitable timer paces frames evenly at a frame rate you set (10–144 fps).
 - **Hardware via [OpenRGB](https://openrgb.org).** OpenRGB is open source and already supports Razer, Corsair, Gigabyte, ARGB controllers, RAM and more. Canvas LED talks to its SDK server on `127.0.0.1:6742`.
 
 ## Setup in one click
-Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and OpenRGB steps run as admin). It checks this PC and fixes only what is missing:
+Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and OpenRGB steps run as admin). It needs the exe next to it, named `canvas-led.exe`. It checks this PC and fixes only what is missing:
 
-- installs OpenRGB and the PawnIO driver (through winget),
+- installs OpenRGB and the PawnIO driver: the standalone exe unpacks its own (and adds an OpenRGB service), with the small one they come through winget,
+- adds a firewall rule that blocks OpenRGB from the network, so its SDK server can no longer be used from other PCs,
 - closes SignalRGB, iCUE, Synapse and other RGB apps that fight over the same devices,
 - restarts OpenRGB as one elevated SDK server (the OpenRGB service, if there is one),
 - imports your SignalRGB layout if you have one and no `canvas-led.cfg` yet (needs Python),
 - starts Canvas LED.
 
 `setup.cmd -Probe` only reports what it would fix and changes nothing.
+
+### Undo it
+In PowerShell as administrator, remove the firewall rule:
+
+```
+Remove-NetFirewallRule -Name CanvasLED-OpenRGB
+```
+
+If the standalone exe added the OpenRGB service (it then runs from `Program Files\Canvas LED`; leave the service of an OpenRGB you installed yourself alone), remove that too and then delete the folder `Program Files\Canvas LED`:
+
+```
+sc.exe stop OpenRGB
+sc.exe delete OpenRGB
+```
+
+PawnIO, and an OpenRGB that came through winget, are in Windows' list of installed apps.
 
 ## Use
 1. Or by hand: install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. If nothing is listening, Canvas LED starts the OpenRGB service when one is installed and stopped, waits while it is starting, and otherwise starts `OpenRGB.exe --server` itself.
@@ -57,7 +74,7 @@ What is on screen also saves itself to `canvas-led.cfg` next to the exe, along w
 
 **RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
 
-To start OpenRGB as admin with Windows and without a UAC prompt, run the standalone exe with no OpenRGB installed: its first run adds an OpenRGB service (one UAC prompt). Or install the [OpenRGB MSI](https://openrgb.org), which adds one too. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With an OpenRGB in `Program Files\OpenRGB` but no service, Canvas LED launches it elevated itself, which costs one UAC prompt each time. It never starts a second copy.
+To start OpenRGB as admin with Windows and without a UAC prompt, run the standalone exe with no OpenRGB installed: its first run adds an OpenRGB service (one UAC prompt). Or install the [OpenRGB MSI](https://openrgb.org), which adds one too. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With an OpenRGB in `Program Files\OpenRGB` but no service, Canvas LED launches it elevated itself, which costs one UAC prompt each time. It never starts a second copy beside the service.
 
 If the status line adds "update OpenRGB (security)", your OpenRGB speaks an older SDK protocol (below 6) and predates the security fixes; update it.
 
@@ -105,7 +122,7 @@ python tools/check_exe.py canvas-led.exe   # every DLL it imports is one Windows
 ## How it works
 Read [docs/PLAN.md](docs/PLAN.md) for the research notes and design.
 
-**Effects** are pure functions `color = f(u, v, t)`. Every frame the app evaluates the effect once per LED, at that LED's canvas position, and sends one `UPDATELEDS` packet for each controller whose colors changed, all in a single `WSASend()`, plus a 1 s keepalive to every controller. RAM and GPU get at most 30 fps, because their frames are many slow transfers on a bus that fan and sensor tools share.
+**Effects** are pure functions `color = f(u, v, t)`. Every frame the app evaluates the effect once per LED, at that LED's canvas position, and sends one `UPDATELEDS` packet for each controller whose colors changed, all in a single `WSASend()`, plus a 1 s keepalive to every controller. RAM and GPU get about 30 fps, because their frames are many slow transfers on a bus that fan and sensor tools share.
 
 **The on-screen preview** samples the same function and is skipped entirely while the window is minimized.
 

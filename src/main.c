@@ -762,7 +762,8 @@ static int start_service(const wchar_t *dir) {
   int ours = !!v;
   if (!v && GetLastError() == ERROR_SERVICE_EXISTS && (v = OpenServiceW(m, L"OpenRGB", rights)))
     ours = QueryServiceConfigW(v, &q.c, sizeof q, &n) && our_service(q.c.lpBinaryPathName, dir);
-  // the only rights OpenRGB needs of all that LocalSystem has: the second is for its Global mutex on the SMBus. If this fails it runs with all of them.
+  // All OpenRGB gets of the rights LocalSystem has; if this fails it runs with all of them. The second is only for creating Global file mappings
+  // outside session 0, not for its Global mutex on the SMBus: kept to be safe until a run without it is tested on real hardware.
   SERVICE_REQUIRED_PRIVILEGES_INFOW need = {L"SeChangeNotifyPrivilege\0SeCreateGlobalPrivilege\0"};
   if (ours) ChangeServiceConfig2W(v, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &need);
   int ok = v && (!ours || ChangeServiceConfigW(v, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, exe, NULL, NULL, NULL, NULL, NULL, NULL))

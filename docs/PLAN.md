@@ -25,8 +25,8 @@
 4. `1100 SETCUSTOMMODE`, plus `1101 UPDATEMODE` with the parsed "Direct" mode. OpenRGB 0.9 does not apply SETCUSTOMMODE by itself.
    - Razer's ARGB controller (1532:0F1F) is first put in software mode with one HID report sent straight to it. OpenRGB 1.1 leaves it in hardware mode after a power cycle, where channels can stay dark or frozen ([OpenRGB #6044](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6044)).
 5. Each frame: one `1050 UPDATELEDS` packet for each controller whose colors changed, all in a single `WSASend()`. Once a second every controller gets one, changed or not (keepalive).
-   - RAM and GPU (and anything else on I2C) get at most 30 fps: each of their frames is many slow bus transfers, which cost OpenRGB most of its CPU time and hold up fan and sensor tools on the same bus.
-6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. Any unsolicited packet from the server (`100 DEVICE_LIST_UPDATED`) triggers a re-enumeration.
+   - RAM and GPU (and anything else on I2C) get about 30 fps: each of their frames is many slow bus transfers, which cost OpenRGB most of its CPU time and hold up fan and sensor tools on the same bus.
+6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. `100 DEVICE_LIST_UPDATED`, which the server sends unasked, also for what it finds while it still scans, triggers a re-enumeration. Other unsolicited packets are dropped.
 
 ## The bundled OpenRGB
 The standalone exe installs its OpenRGB as a Windows service on first run (one admin prompt). The service starts with Windows, so later sign-ins need no prompt, and it keeps its settings in `Program Files`, where only admins can write.
