@@ -35,7 +35,7 @@
 // Everything is built with -O2; between these two, code that does not run every frame is built small instead.
 #define SMALL_BEGIN _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 #define SMALL_END _Pragma("clang attribute pop")
-enum { SOLID, WAVE, SWEEP, BREATHE, CYCLE, COMET, RIPPLE, SPIN, TWINKLE, FIRE, NFX };   // canvas-led.cfg stores these numbers: only add at the end
+enum { SOLID, WAVE, SWEEP, BREATHE, CYCLE, COMET, RIPPLE, SPIN, TWINKLE, FIRE, OCEAN, NFX };   // canvas-led.cfg stores these numbers: only add at the end
 
 // Pure greys: the lights are the only color on screen, and nothing tints how you judge them.
 #define C_BG     0x121212u
@@ -96,17 +96,18 @@ typedef struct { float speed, bright; uint32_t c1, c2; int rainbow, ang, flip; f
 typedef struct { int effect, fps, slot[NFX]; Look look[NFX][NPRE]; int n; Pose *p; int load; } Snap;   // load: taken before a layout file was loaded
 #define NUNDO 64
 
-static const wchar_t *FX_NAME[NFX] = {L"Solid", L"Wave", L"Sweep", L"Breathe", L"Cycle", L"Comet", L"Ripple", L"Spin", L"Twinkle", L"Fire"};
-static const uint8_t FX_COLORS[NFX] = {1, 0, 2, 2, 0, 2, 2, 0, 2, 0};   // how many of the two colors each effect uses (Wave: both, once its switch is on)
-static const uint8_t FX_BACK[NFX] = {[BREATHE] = 1, [COMET] = 1, [TWINKLE] = 1};   // color 2 is the background, black unless chosen
+static const wchar_t *FX_NAME[NFX] = {L"Solid", L"Wave", L"Sweep", L"Breathe", L"Cycle", L"Comet", L"Ripple", L"Spin", L"Twinkle", L"Fire", L"Ocean Wave"};
+static const uint8_t FX_COLORS[NFX] = {1, 0, 2, 2, 0, 2, 2, 0, 2, 0, 2};   // how many of the two colors each effect uses (Wave: both, once its switch is on)
+static const uint8_t FX_BACK[NFX] = {[BREATHE] = 1, [COMET] = 1, [TWINKLE] = 1, [OCEAN] = 1};   // color 2 is the background, black unless chosen
 // Two more sliders whose meaning depends on the effect, in canvas units or percent. No label: the effect has no such slider.
 typedef struct { const wchar_t *label; float min, max, def; const wchar_t *unit; } Knob;
 static const Knob FX_SIZE[NFX] = {[WAVE] = {L"Length", 60, 1000, 362, L""}, [COMET] = {L"Size", 0, 50, 0, L"%"}, [RIPPLE] = {L"Spacing", 20, 400, 80, L""},
-                                  [TWINKLE] = {L"Size", 4, 60, 4, L""}, [FIRE] = {L"Width", 10, 120, 35, L""}};
+                                  [TWINKLE] = {L"Size", 4, 60, 4, L""}, [FIRE] = {L"Width", 10, 120, 35, L""}, [OCEAN] = {L"Size", 0, 50, 15, L"%"}};
 static const Knob FX_FADE[NFX] = {[WAVE] = {L"Saturation", 0, 100, 100, L"%"}, [SWEEP] = {L"Blend", 1, 100, 4, L"%"}, [BREATHE] = {L"Minimum", 0, 90, 0, L"%"},
                                   [CYCLE] = {L"Saturation", 0, 100, 100, L"%"}, [COMET] = {L"Fade", 5, 100, 45, L"%"}, [RIPPLE] = {L"Ring width", 10, 100, 100, L"%"},
-                                  [SPIN] = {L"Saturation", 0, 100, 100, L"%"}, [TWINKLE] = {L"Density", 5, 100, 25, L"%"}, [FIRE] = {L"Height", 25, 200, 100, L"%"}};
-static const uint8_t FX_ANGLE[NFX] = {[WAVE] = 1, [SWEEP] = 1, [COMET] = 1, [FIRE] = 1};   // moves in a direction, Look.ang
+                                  [SPIN] = {L"Saturation", 0, 100, 100, L"%"}, [TWINKLE] = {L"Density", 5, 100, 25, L"%"}, [FIRE] = {L"Height", 25, 200, 100, L"%"},
+                                  [OCEAN] = {L"Fade", 5, 100, 90, L"%"}};
+static const uint8_t FX_ANGLE[NFX] = {[WAVE] = 1, [SWEEP] = 1, [COMET] = 1, [FIRE] = 1, [OCEAN] = 1};   // moves in a direction, Look.ang
 static const wchar_t *FX_FLIP[NFX] = {[WAVE] = L"Two colors", [SWEEP] = L"One way", [CYCLE] = L"Reverse", [RIPPLE] = L"Reverse", [SPIN] = L"Reverse"};   // what Look.flip does to it
 
 static struct {
@@ -168,7 +169,7 @@ static float noise(float x, float y) {   // smooth random field in 0..1, one bum
 
 static void fx_defaults(void) {   // also what layouts from before these settings look like: Wave then leaned 16 degrees down
   memset(G.slot, 0, sizeof G.slot); memset(G.t, 0, sizeof G.t);
-  for (int e = 0; e < NFX; e++) for (int i = 0; i < NPRE; i++) G.look[e][i] = (Look){1, 1, 0x00e5ff, FX_BACK[e] ? 0 : 0xff2d95, 0, e == WAVE ? 344 : e == FIRE ? 90 : 0, 0, 0.5f, 0.5f, FX_SIZE[e].def, FX_FADE[e].def};
+  for (int e = 0; e < NFX; e++) for (int i = 0; i < NPRE; i++) G.look[e][i] = (Look){1, 1, e == OCEAN ? 0x38b6ff : 0x00e5ff, FX_BACK[e] ? 0 : 0xff2d95, 0, e == WAVE ? 344 : e == FIRE ? 90 : 0, 0, 0.5f, 0.5f, FX_SIZE[e].def, FX_FADE[e].def};
 }
 
 // One function drives the preview, the hardware and the tiles: color of effect e at canvas point (u,v) in [0,1], time t.
@@ -188,6 +189,8 @@ static uint32_t fx(int e, float u, float v, float t) {
     return mix(c, l->c2, l->flip && h >= 0.5f ? 1 - k : k);
   }
   case BREATHE: return mix(c, l->c2, w + (1 - w) * (0.5f - 0.5f * cosf(t * 2.2f)));
+  case OCEAN:   // a comet at half speed that surges and lingers: the three swells only line up again after 10 minutes, and together stay under the 0.5 that would turn it back
+    t = t * 0.5f + 0.5f * sinf(t * 0.4f) + 0.2f * sinf(t * 0.73f) + 0.07f * sinf(t * 1.37f);   // fall through
   case COMET: { float k = clampf(1 - (fr(t * 0.35f - a) - l->size / 100.f) / w, 0, 1); return mix(c, l->c2, k * k); }   // a bright head with a fading tail
   case RIPPLE: {
     float i = (u - l->px) * CW, j = (v - l->py) * CH, k = fabsf(fr(sqrtf(i * i + j * j) / l->size - r * 0.4f) * 2 - 1);
@@ -340,7 +343,7 @@ static void save_cfg(void) {
 #define EVERY_LOOK(set) for (int e = 0; e < NFX; e++) for (int i = 0; i < NPRE; i++) { Look *l = &G.look[e][i]; set; }
 static void load_cfg(const wchar_t *path, int own) {
   FILE *f = _wfopen(path, L"r"); if (!f) return;
-  static char ln[16384]; char *v[8];
+  static char ln[16384]; char *v[8]; int old = 1;   // old: no preset lines seen yet
   while (fgets(ln, sizeof ln, f)) {
     ln[strcspn(ln, "\r\n")] = 0;
     int n = 0; for (char *p = strtok(ln, "\t"); p && n < 8; p = strtok(NULL, "\t")) v[n++] = p;
@@ -353,6 +356,7 @@ static void load_cfg(const wchar_t *path, int own) {
     else if (!strcmp(v[0], "rainbow")) { int on = atoi(v[1]) != 0; EVERY_LOOK(l->rainbow = on) }
     else if (!strcmp(v[0], "preset") && n == 5) {
       int e = atoi(v[1]), i = atoi(v[2]); Look l; float t;
+      if (old) { old = 0; fx_defaults(); }   // the single settings above are for old layouts: an effect newer than this file starts from its own defaults
       if (e < 0 || e >= NFX || i < 0 || i >= NPRE) continue;
       const Knob *a = &FX_SIZE[e], *b = &FX_FADE[e];
       if (sscanf(v[4], "%f %f %x %x %d %d %d %f %f %f %f %f", &l.speed, &l.bright, &l.c1, &l.c2, &l.rainbow, &l.ang, &l.flip, &l.px, &l.py, &t, &l.size, &l.fade) != 12) continue;
@@ -870,11 +874,11 @@ static void layout(void) {
   SetRect(&G.plus, G.colbtn.left - S(8) - S(36), G.info.top, G.colbtn.left - S(8), G.info.bottom);
   SetRect(&G.minus, G.plus.left - S(72) - S(36), G.info.top, G.plus.left - S(72), G.info.bottom);
   // panel: effect tiles, then one row per setting (label left, control right), then the device list
-  int x = G.panel.left + S(20), w = G.panel.right - S(20) - x, y = G.panel.top + S(16), g = S(8), tw = (w - 4 * g) / 5;
+  int x = G.panel.left + S(20), w = G.panel.right - S(20) - x, y = G.panel.top + S(16), g = S(8), tw = (w - 5 * g) / 6;
   for (int i = 0; i < NPRE; i++) SetRect(&G.slotr[i], x + w - (NPRE - i) * S(28) + S(4), y - S(1), x + w - (NPRE - 1 - i) * S(28), y + S(21));
   G.y_cap_fx = y; y += S(30);
-  for (int i = 0; i < NFX; i++) { int tx = x + i % 5 * (tw + g), ty = y + i / 5 * S(70); SetRect(&G.fxr[i], tx, ty, tx + tw, ty + S(64)); }
-  y += (NFX + 4) / 5 * S(70) + S(8); SetRect(&G.colr, x, y, x + w, y + S(34)); y += S(34);
+  for (int i = 0; i < NFX; i++) { int tx = x + i % 6 * (tw + g), ty = y + i / 6 * S(70); SetRect(&G.fxr[i], tx, ty, tx + tw, ty + S(64)); }
+  y += (NFX + 5) / 6 * S(70) + S(8); SetRect(&G.colr, x, y, x + w, y + S(34)); y += S(34);
   SetRect(&G.sw2, x + w - S(44), G.colr.top + S(5), x + w, G.colr.bottom - S(5));
   SetRect(&G.sw1, G.sw2.left - S(52), G.sw2.top, G.sw2.left - S(8), G.sw2.bottom);
   SetRect(&G.rbw, x, y, x + w, y + S(32)); y += S(34);
@@ -962,7 +966,7 @@ static void paint_canvas(void) {
   RECT c = G.canvas; int cw = rw(c), ch = rh(c), n = G.net.nitems, hot = hot_item(); float ppu = cw / CW, t = (float)*clk(), k = cur()->bright * 0.28f;
   // Preview: the same effect function sampled every 4 px, lerped across, rows copied down; dimmed so LEDs stand out.
   // Effects that do not vary down the canvas compute one row and copy it.
-  int e = G.effect, flat = e == SOLID || e == BREATHE || e == CYCLE || ((e == COMET || e == SWEEP) && cur()->ang % 180 == 0), step = flat ? ch : 4;
+  int e = G.effect, flat = e == SOLID || e == BREATHE || e == CYCLE || ((e == COMET || e == OCEAN || e == SWEEP) && cur()->ang % 180 == 0), step = flat ? ch : 4;
   for (int y = 0; y < ch; y += step) {
     float v = (y + 2.f) / ch; uint32_t *r0 = P + (c.top + y) * PW + c.left, a = dim(fx(e, 0, v, t), k);
     for (int x = 0; x < cw; x += 4) {
@@ -1099,7 +1103,7 @@ static void paint_panel(void) {
     for (int yy = 0; yy < rh(t); yy++) for (int xx = 0; xx < rw(t); xx++) P[(t.top + yy) * PW + t.left + xx] = thumb(i, (float)xx / rw(t), (float)yy / rh(t));
     round_corners(t, S(8), C_PANEL);
     if (on || hot) ring_gap(t, on ? 0xffffff : C_DIM, C_PANEL);
-    txt(G.f_cap, on || hot ? C_TEXT : C_DIM, r.left - S(4), t.bottom + S(4), rw(r) + S(8), S(16), FX_NAME[i], DT_CENTER);
+    txt(G.f_cap, on || hot ? C_TEXT : C_DIM, r.left - S(4), t.bottom + S(4), rw(r) + S(8), S(16), FX_NAME[i], DT_CENTER | DT_NOCLIP);
   }
   int any = uses_color(0);
   txtr(G.f_ui, any ? C_TEXT : C_OFF, G.colr, uses_color(1) ? L"Colors" : L"Color", 0);

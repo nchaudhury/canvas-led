@@ -37,10 +37,10 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 | Give a device its own static color | Select it and press **Color**, then pick one or switch off **Follow the effect**. Handy for LEDs that can only be on or off, which blink where an effect fades |
 | Rotate | `R` or the Rotate button |
 | Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
-| Pick an effect | Click a tile: Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle or Fire |
+| Pick an effect | Click a tile: Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire or Ocean Wave |
 | Save a look for an effect | **Preset 1–4**, next to the Effect title. Each effect has its own four. All of its settings (not the frame rate, which is shared) save themselves into the selected preset as you change them, and the effect comes back with the preset you last used |
 | Shape the effect | The sliders under Frame rate, such as the comet's **Size** and **Fade** ([all of them](#effects)) |
-| Set the direction | **Direction**, 0–360° (0 is right, 90 is up), for Wave, Sweep, Comet and Fire. Drag it, or use the mouse wheel over it for 1° steps (hold Shift for 10°). Sweep can also run **One way**; Cycle, Ripple and Spin have **Reverse** |
+| Set the direction | **Direction**, 0–360° (0 is right, 90 is up), for Wave, Sweep, Comet, Fire and Ocean Wave. Drag it, or use the mouse wheel over it for 1° steps (hold Shift for 10°). Sweep can also run **One way**; Cycle, Ripple and Spin have **Reverse** |
 | Move the center | **Center X** / **Center Y**, for Ripple and Spin |
 | Freeze an effect | Drag **Speed** to 0: it stops where it is, also after a restart |
 | Pick a color | Click a color swatch: drag in the square and hue bar, or click a preset |
@@ -76,6 +76,7 @@ Register-ScheduledTask -TaskName 'OpenRGB Server (Canvas LED)' `
 | Spin | Saturation, Center, Reverse |
 | Twinkle | Size, Density, background color |
 | Fire | Width and Height of the flames, Direction |
+| Ocean Wave | A comet whose pace surges and lingers: Size, Fade, Direction, background color |
 
 ## Import a SignalRGB layout
 SignalRGB uses the same 320×200 canvas, so layouts carry over 1:1. That includes ARGB fan and strip components with their LED shapes and channel lengths. With OpenRGB running and Canvas LED closed:

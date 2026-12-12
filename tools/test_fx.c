@@ -26,6 +26,9 @@ int main(void) {
     assert(light(at(COMET, 0.69f, 0.7f / 0.35f)) > 600);                                          // later, further along
     assert(at(SWEEP, 0.2f, 1.25f) == 0xffffff && at(SWEEP, 0.8f, 1.25f) == 0);                    // one way: color 1 moves in from the start
     assert(at(SWEEP, 0.2f, 3.75f) == 0 && at(SWEEP, 0.8f, 3.75f) == 0xffffff);                    // then color 2 does
+    look(OCEAN)->ang = g; look(OCEAN)->size = 0; int hit = 0;                                      // Ocean Wave moves along it too: its head reaches the middle, dark ahead of it
+    for (float t = 0; t < 20; t += 0.02f) hit += light(at(OCEAN, 0.49f, t)) > 700 && at(OCEAN, 0.55f, t) == 0;
+    assert(hit);
     float base = 0, tip = 0; for (float t = 0; t < 20; t += 0.1f) { base += light(at(FIRE, 0.1f, t)); tip += light(at(FIRE, 0.9f, t)); }
     assert(base > 2 * tip);
     float l = fabsf(cosf(g * 0.0174533f)) * CW + fabsf(sinf(g * 0.0174533f)) * CH;
@@ -35,6 +38,14 @@ int main(void) {
     int d = 0; for (float u = 0.05f; u < 1; u += 0.1f) { look(e)->flip = 0; uint32_t c = fx(e, u, 0.3f, 2.1f); look(e)->flip = 1; d = maxi(d, far_apart(c, fx(e, u, 0.3f, 2.1f))); }
     assert(d > 60);
   }
+  fx_defaults(); look(OCEAN)->size = 0;   // Ocean Wave: never runs backwards (a point only jumps up, as the head arrives, or fades), and the waves come unevenly
+  float was = 999, hit = 0, lo = 99, hi = 0; int waves = 0;
+  for (float t = 0; t < 300; t += 0.02f) {
+    float k = light(fx(OCEAN, 0.5f, 0.5f, t)); assert(k <= was || k > 400);
+    if (k > was) { if (waves++) { lo = fminf(lo, t - hit); hi = fmaxf(hi, t - hit); } hit = t; }
+    was = k;
+  }
+  printf("Ocean Wave: %d waves, %.1f to %.1f s apart\n", waves, lo, hi); assert(waves > 40 && hi > 2 * lo);
   fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
   look(COMET)->size = 30; look(COMET)->fade = 10;   // a thick head and a short tail
   assert(at(COMET, 0.25f, 0.5f / 0.35f) == 0xffffff && light(at(COMET, 0.15f, 0.5f / 0.35f)) < 400 && at(COMET, 0.05f, 0.5f / 0.35f) == 0);
@@ -62,8 +73,11 @@ int main(void) {
   FILE *o = _wfopen(f, L"w");   // version 0.4: one set of settings, which every preset starts from
   fputs("effect\t1\nspeed\t2\nbright\t0.5\nc1\tff8800\nc2\t00ff00\nrainbow\t1\nfps\t30\n", o); fclose(o); load_cfg(f, 0);
   EVERY_LOOK(assert(l->speed == 2 && l->bright == 0.5f && l->c1 == 0xff8800 && l->c2 == (FX_BACK[e] ? 0 : 0x00ff00) && l->size == FX_SIZE[e].def && l->fade == FX_FADE[e].def && l->rainbow && l->ang == (e == WAVE ? 344 : e == FIRE ? 90 : 0) && !l->flip && l->px == 0.5f && !G.slot[e]))
+  o = _wfopen(f, L"w");   // a file from before Ocean Wave: the effect starts in its own color, not in those of the effect that was on
+  fputs("effect\t5\nspeed\t2\nc1\tffffff\nrainbow\t1\npreset\t5\t0\t1\t2 1 ffffff 0 1 0 0 0.5 0.5 0 15 90\n", o); fclose(o); load_cfg(f, 0);
+  assert(look(COMET)->rainbow && look(COMET)->speed == 2 && !look(OCEAN)->rainbow && look(OCEAN)->c1 == 0x38b6ff && look(OCEAN)->speed == 1);
   o = _wfopen(f, L"w");
-  fputs("effect\t1\npreset\t1\t3\t1\t-1 nan 1ffffff 0 9 999 9 nan 7 nan 0 -3\npreset\t10\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t-1\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t1\t4\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t2\t1\t1\t1 1\n", o); fclose(o); load_cfg(f, 0);
+  fputs("effect\t1\npreset\t1\t3\t1\t-1 nan 1ffffff 0 9 999 9 nan 7 nan 0 -3\npreset\t99\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t-1\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t1\t4\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t2\t1\t1\t1 1\n", o); fclose(o); load_cfg(f, 0);
   Look want = {0, 0, 0xffffff, 0, 1, 360, 1, 0, 1, 60, 0};
   assert(G.slot[WAVE] == 3 && !memcmp(look(WAVE), &want, sizeof want) && G.t[WAVE][3] == 0 && G.slot[SWEEP] == 0);   // clamped, and lines that make no sense are skipped
   // a device's own color: survives a layout file, replaces the effect on its LEDs, and can be undone

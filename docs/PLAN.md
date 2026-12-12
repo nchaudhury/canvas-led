@@ -38,7 +38,7 @@
 - The layout is saved to `canvas-led.cfg` next to the exe, keyed by `device|location|zone`. Writes go to a temp file and are then renamed into place.
 
 ## Effects
-Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle and Fire.
+Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean Wave.
 
 - Each effect has four presets, and comes back with the one last used. A preset holds speed (0 freezes the effect in place), brightness, two colors, rainbow, the direction in degrees, the center point, a switch (reverse, one way, two colors) and two more sliders, size and fade, whose meaning and range each effect sets in `FX_SIZE` and `FX_FADE`. The frame rate is shared.
 - There is no save step: a change goes straight into the selected preset and is stored with the layout.
