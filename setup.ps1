@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 # the paths canvas-led.exe launches (launch_openrgb in src/main.c): your own OpenRGB, else the one a release exe unpacked
 # GetFolderPath, not $env:ProgramFiles: anything running as you can set that variable, and this is started as admin
 $pf = [Environment]::GetFolderPath('ProgramFiles')
-function Find-OpenRGB { @("$pf\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$pf\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue | Sort-Object { [version]($_.Directory.Name -replace '^OpenRGB-') } -Descending).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
+function Find-OpenRGB { @("$pf\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$pf\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue | Sort-Object { $_.Directory.Name -replace '^OpenRGB-' -as [version] } -Descending).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
 $openrgb = Find-OpenRGB
 $cfg = "$PSScriptRoot\canvas-led.cfg"
 # apps that fight OpenRGB over the same USB/SMBus devices
@@ -83,7 +83,7 @@ if (-not $admin) {
   if ($svc) {
     Write-Host "`nRestarting the OpenRGB service..."
     $s = Get-Service OpenRGB
-    if ($s.Status -eq 'StartPending') { $s.WaitForStatus('Running', '00:01:00') }   # it cannot be stopped while it scans your devices (about 10 s)
+    for ($t = 0; $s.Status -eq 'StartPending' -and $t -lt 60; $t++) { Start-Sleep 1; $s.Refresh() }   # it cannot be stopped while it scans your devices (about 10 s)
     Restart-Service OpenRGB -Force
   }
   else { Write-Host "`nStarting OpenRGB as administrator..."; Start-Process $openrgb '--server --server-host 127.0.0.1 --noautoconnect' -WindowStyle Minimized }
