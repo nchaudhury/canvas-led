@@ -515,6 +515,29 @@ static void add_item(Net *n, int ctrl, const char *dev, const char *loc, const c
   default_scale(it);
 }
 
+// OpenRGB 1.1 leaves Razer's ARGB controller in hardware mode, its state after a power cycle, where channels can stay dark or
+// frozen on one color (OpenRGB issue 6044). Turns the location OpenRGB reports back into the path of its control interface.
+static int razer_argb_path(const char *loc, char path[128]) {
+  static const char id[] = "HID: \\\\?\\HID VID_1532&PID_0F1F&MI_00 ";   // the fixed start also keeps a server from naming any other file
+  if (_strnicmp(loc, id, sizeof id - 1)) return 0;
+  snprintf(path, 128, "%s", loc + 5);
+  for (char *c = path; *c; c++) if (*c == ' ') *c = '#';                // rdstr replaced them
+  return 1;
+}
+static void razer_software_mode(const char *loc) {
+  char path[128]; if (!razer_argb_path(loc, path)) return;
+  HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+  if (h == INVALID_HANDLE_VALUE) return;
+  for (int k = 0; k < 5; k++) {   // it drops commands while busy, so repeat until it reports success
+    // Razer report: transaction id 0x3F, 2 bytes of data, class 0 command 4 (device mode), mode 3 (software), checksum (xor of those)
+    uint8_t r[91] = {[2] = 0x3F, [6] = 2, [8] = 4, [9] = 3, [89] = 5}; DWORD n;
+    if (!DeviceIoControl(h, 0xB0191, r, sizeof r, NULL, 0, &n, NULL)) break;        // IOCTL_HID_SET_FEATURE
+    Sleep(10); memset(r, 0, sizeof r);
+    if (DeviceIoControl(h, 0xB0192, r, sizeof r, r, sizeof r, &n, NULL) && r[1] == 2 && !r[7] && r[8] == 4) break;   // IOCTL_HID_GET_FEATURE
+  }
+  CloseHandle(h);
+}
+
 // Parses one REQUEST_CONTROLLER_DATA reply, appends its zones as items, and switches the device to Direct mode.
 static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len, uint32_t proto) {
   Rd r = {b, len, 0, 0}; char name[128], loc[128], tmp[256], zn[128];
@@ -557,6 +580,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
     for (int k = first; k < n->nitems; k++) free_item(&n->items[k]);
     n->nitems = first; return 0;
   }
+  razer_software_mode(loc);
   send_pkt(s, idx, 1100, NULL, 0);                      // SETCUSTOMMODE
   if (direct >= 0) {                                    // UPDATEMODE: 0.9 doesn't apply SETCUSTOMMODE on its own
     uint32_t ml = d1 - d0, ds = 8 + ml; uint8_t *p = malloc(ds);
