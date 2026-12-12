@@ -101,7 +101,7 @@ build/test_fx.exe                   # effects, presets and how layout files stor
 ## How it works
 Read [docs/PLAN.md](docs/PLAN.md) for the research notes and design.
 
-**Effects** are pure functions `color = f(u, v, t)`. Every frame the app evaluates the effect once per LED, at that LED's canvas position, and sends one `UPDATELEDS` packet per controller in a single `send()`. The packets go only when something changed, plus a 1 s keepalive.
+**Effects** are pure functions `color = f(u, v, t)`. Every frame the app evaluates the effect once per LED, at that LED's canvas position, and sends one `UPDATELEDS` packet for each controller whose colors changed, all in a single `WSASend()`, plus a 1 s keepalive to every controller. RAM and GPU get at most 30 fps, because their frames are many slow transfers on a bus that fan and sensor tools share.
 
 **The on-screen preview** samples the same function and is skipped entirely while the window is minimized.
 

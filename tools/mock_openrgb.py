@@ -1,7 +1,8 @@
 """Fake OpenRGB SDK server (protocol <= 4) for testing Canvas LED without hardware.
 
-Serves a keyboard, a mouse, an ARGB controller and a motherboard, and asserts that every
-packet the client sends is well formed. Usage: python tools/mock_openrgb.py [seconds]
+Serves a keyboard, a mouse, an ARGB controller, a motherboard and RAM, and asserts that every
+packet the client sends is well formed and that RAM gets at most 33 fps.
+Usage: python tools/mock_openrgb.py [seconds] [fps the keyboard must get at least]
 Exits non-zero if any check fails; prints per-controller frame rates.
 """
 import socket, struct, sys, time
@@ -33,6 +34,7 @@ CTRLS = [
     ["GIGABYTE Motherboard LED Controller", 0, [["Back I/O", 0, 1, 1, 1, None], ["PCH", 0, 1, 1, 1, None],
                                                 ["D_LED1", 1, 0, 120, 30, None]]],
     ["Corsair MM700", 7, [["Mousemat", 1, 3, 3, 3, None]]],
+    ["ENE DRAM", 1, [["DRAM", 1, 8, 8, 8, None]]],
 ]
 
 def total(c): return sum(z[4] for z in c[2])
@@ -69,6 +71,7 @@ def pkt(dev, pid, data=b""): return b"ORGB" + struct.pack("<III", dev, pid, len(
 
 def main():
     secs = float(sys.argv[1]) if len(sys.argv) > 1 else 1e9
+    kb_min = float(sys.argv[2]) if len(sys.argv) > 2 else 0
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", 6742)); srv.listen(1); srv.settimeout(0.5)
     end, frames, errors, events = time.time() + secs, {}, [], []
@@ -106,7 +109,9 @@ def main():
         c.close()
     print("events:", " ".join(events))
     for dev, (n, t0, first) in sorted(frames.items()):
-        print(f"  {CTRLS[dev][0]:38s} frames={n:5d}  ~{n / max(time.time() - t0, 1e-3):5.1f} fps  led0=#{first[:3].hex()}")
+        fps, kind = n / max(time.time() - t0, 1), CTRLS[dev][1]
+        print(f"  {CTRLS[dev][0]:38s} frames={n:5d}  ~{fps:5.1f} fps  led0=#{first[:3].hex()}")
+        if (kind == 1 and fps > 33) or (kind == 5 and fps < kb_min): errors.append(f"{CTRLS[dev][0]}: {fps:.1f} fps")
     if errors or not frames: print("FAIL", errors[:5] or "no frames received"); sys.exit(1)
     print("OK")
 

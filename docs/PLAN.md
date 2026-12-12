@@ -24,7 +24,8 @@
 3. `1 REQUEST_CONTROLLER_DATA` for each controller: parse the zones (name, type, count, matrix map) and the LED/color counts.
 4. `1100 SETCUSTOMMODE`, plus `1101 UPDATEMODE` with the parsed "Direct" mode. OpenRGB 0.9 does not apply SETCUSTOMMODE by itself.
    - Razer's ARGB controller (1532:0F1F) is first put in software mode with one HID report sent straight to it. OpenRGB 1.1 leaves it in hardware mode after a power cycle, where channels can stay dark or frozen ([OpenRGB #6044](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6044)).
-5. Each frame: one `1050 UPDATELEDS` packet per controller. All packets go out in a single `send()`, and only when the colors changed (plus a 1 s keepalive).
+5. Each frame: one `1050 UPDATELEDS` packet for each controller whose colors changed, all in a single `WSASend()`. Once a second every controller gets one, changed or not (keepalive).
+   - RAM and GPU (and anything else on I2C) get at most 30 fps: each of their frames is many slow bus transfers, which cost OpenRGB most of its CPU time and hold up fan and sensor tools on the same bus.
 6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. Any unsolicited packet from the server (`100 DEVICE_LIST_UPDATED`) triggers a re-enumeration.
 
 ## The bundled OpenRGB
@@ -79,8 +80,8 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 Game integrations, a plugin store, macros, cooling, monitoring, an HTML effect engine, and accounts.
 
 ## Testing
-`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets, how layout files store them, and the panel.
+`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets, how layout files store them, the panel, and which controllers each frame is sent to.
 
-`tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB and motherboard controllers.
+`tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB, motherboard and RAM controllers.
 
-It asserts that every UPDATELEDS payload is well formed, that its color count matches the controller, and that it handles RESIZEZONE. It reports packets received and FPS.
+It asserts that every UPDATELEDS payload is well formed, that its color count matches the controller, and that it handles RESIZEZONE. It reports packets received and FPS, and fails if RAM gets more than 33 fps.

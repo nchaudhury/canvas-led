@@ -32,6 +32,7 @@
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
 #endif
 #define MAX_SAVED 512
+#define SLOW_FPS 30         // RAM and GPU: each frame is many slow transfers on a bus that fan and sensor tools share
 // Everything is built with -O2; between these two, code that does not run every frame is built small instead.
 #define SMALL_BEGIN _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 #define SMALL_END _Pragma("clang attribute pop")
@@ -81,7 +82,7 @@ typedef struct {
 // A component (fan, strip) occupying the next n LEDs of a zone, with its own LED shape: "zone key#k".
 typedef struct { char key[256]; wchar_t name[96]; int n, w, h, tried; uint16_t *xy; } Shape;
 
-typedef struct { int n; uint32_t off; } Ctrl;  // off: byte offset of its UPDATELEDS packet in frame
+typedef struct { int n; uint32_t off; int slow; double next; } Ctrl;  // off: byte offset of its UPDATELEDS packet in frame; slow: gets at most SLOW_FPS, the next one from time next (ms)
 
 typedef struct {
   SOCKET s; int nctrl, nitems; Ctrl *ctrls; Item *items;
@@ -114,7 +115,7 @@ static struct {
   HWND hwnd; float s; int W, H;
   HDC mdc; HBITMAP bmp; HFONT f_ui, f_small, f_title, f_cap, f_icon, f_mark;
   int effect, fps, slot[NFX]; Look look[NFX][NPRE]; double t[NFX][NPRE]; LARGE_INTEGER qpf, last;   // slot: the preset each effect uses; t: its own clock, so a frozen one stays put
-  Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
+  Net net; int connecting, nctrl_seen, launched; DWORD last_try; double last_send; unsigned tick;
   int sel, drag, slider, hover, full, tracking, was_sel, moved, in_list; float dox, doy;   // in_list: the selection was last made in the device list, so Up/Down walk it
   RECT box;                             // selection box being dragged out (G.drag 3), from the point dox, doy
   Item *blink; DWORD blink_at;          // device just clicked on the canvas: it flashes blue while every other LED is off
@@ -538,10 +539,12 @@ static void razer_software_mode(const char *loc) {
   CloseHandle(h);
 }
 
+static int ctrl_slow(uint32_t type, const char *loc) { return type == 1 || type == 2 || !strncmp(loc, "I2C:", 4); }   // DRAM, GPU
+
 // Parses one REQUEST_CONTROLLER_DATA reply, appends its zones as items, and switches the device to Direct mode.
 static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len, uint32_t proto) {
   Rd r = {b, len, 0, 0}; char name[128], loc[128], tmp[256], zn[128];
-  rd32(&r); rd32(&r);                                   // data_size, device type
+  rd32(&r); uint32_t kind = rd32(&r);                   // data_size, device type
   rdstr(&r, name, sizeof name);
   if (proto >= 1) rdstr(&r, tmp, sizeof tmp);           // vendor
   rdstr(&r, tmp, sizeof tmp); rdstr(&r, tmp, sizeof tmp); rdstr(&r, tmp, sizeof tmp);  // description, version, serial
@@ -580,6 +583,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
     for (int k = first; k < n->nitems; k++) free_item(&n->items[k]);
     n->nitems = first; return 0;
   }
+  n->ctrls[idx].slow = ctrl_slow(kind, loc);
   razer_software_mode(loc);
   send_pkt(s, idx, 1100, NULL, 0);                      // SETCUSTOMMODE
   if (direct >= 0) {                                    // UPDATEMODE: 0.9 doesn't apply SETCUSTOMMODE on its own
@@ -615,7 +619,7 @@ static DWORD WINAPI net_thread(LPVOID hwnd) {
     if (!send_pkt(s, i, 1, &proto, proto ? 4 : 0) || !(b = recv_pkt(s, 1, &len))) goto fail;
     n->ctrls[i].n = parse_ctrl(n, s, (int)i, b, len, proto); free(b);
   }
-  // Prebuild one buffer holding an UPDATELEDS packet per controller: each frame is a single send().
+  // Prebuild one buffer holding an UPDATELEDS packet per controller: each frame sends the ones it needs from it.
   for (int i = 0; i < n->nctrl; i++) if (n->ctrls[i].n) { n->ctrls[i].off = n->frame_len; n->frame_len += 22 + 4u * n->ctrls[i].n; }
   n->frame = calloc(n->frame_len + 1, 1); n->prev = calloc(n->frame_len + 1, 1);
   if (!n->frame || !n->prev) goto fail;
@@ -815,7 +819,14 @@ static int install_bundle(void) {
 
 SMALL_END
 
-// Evaluate the effect at every LED and write the frame; send to OpenRGB if anything changed.
+static int ctrl_due(Ctrl *c, double ms) {   // may it get a frame now? counts as sent if so
+  if (!c->slow) return 1;
+  if (ms < c->next) return 0;
+  const double gap = 1000.0 / SLOW_FPS; c->next = (ms - c->next > gap ? ms : c->next) + gap;   // a fixed schedule, so the average holds at any frame rate
+  return 1;
+}
+
+// Evaluate the effect at every LED and write the frame; send OpenRGB the controllers that changed, and all of them once a second.
 static void tick_leds(void) {
   Net *n = &G.net;
   DWORD step = (GetTickCount() - G.blink_at) / 200;   // 5 flashes: 200 ms on, 200 ms off
@@ -833,11 +844,15 @@ static void tick_leds(void) {
   if (n->s == INVALID_SOCKET || !n->frame_len) return;
   u_long avail = 0;  // the server only talks unprompted for DEVICE_LIST_UPDATED: re-enumerate
   if (!ioctlsocket(n->s, FIONREAD, &avail) && avail) { reconnect_now(); return; }
-  DWORD now = GetTickCount();
-  if (memcmp(n->frame, n->prev, n->frame_len) || now - G.last_send > 1000) {
-    if (!send_all(n->s, n->frame, (int)n->frame_len)) { net_close(); return; }
-    memcpy(n->prev, n->frame, n->frame_len); G.last_send = now;
+  double ms = G.last.QuadPart * 1000.0 / G.qpf.QuadPart; int all = ms - G.last_send > 1000;
+  WSABUF b[256]; DWORD nb = 0, len = 0, sent;   // net_thread takes no more controllers than this
+  for (int k = 0; k < n->nctrl; k++) {
+    Ctrl *c = &n->ctrls[k]; uint8_t *p = n->frame + c->off, *was = n->prev + c->off; uint32_t l = 22 + 4u * c->n;
+    if (!c->n || (!all && (!memcmp(p, was, l) || !ctrl_due(c, ms)))) continue;   // not due: still differs from prev, so its last color goes out later
+    memcpy(was, p, l); b[nb++] = (WSABUF){l, (char *)p}; len += l;
   }
+  if (all) G.last_send = ms;
+  if (nb && (WSASend(n->s, b, nb, &sent, 0, NULL, NULL) || sent != len)) net_close();   // one call, so a frame is never left half sent on a live connection
 }
 
 // ---------------------------------------------------------------- pixel drawing

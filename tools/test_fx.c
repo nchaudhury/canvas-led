@@ -15,6 +15,19 @@ static uint32_t at(int e, float a, float t) {
 
 static int click_at(int x, int y) { return hit(x, y); }   // main has a variable of that name
 
+// Runs one frame at this time on the app's clock and reads what it sent at the other end, up to a marker sent after it.
+// Bit k of the result: controller k got a packet, and its color is in col[k].
+static int frame_at(SOCKET c, double ms, uint32_t col[2]) {
+  G.last.QuadPart = (LONGLONG)(ms * 1000); tick_leds(); assert(send_pkt(G.net.s, 9, 0, NULL, 0));
+  for (int got = 0;;) {
+    uint32_t h[4], ds; uint8_t b[10]; assert(recv_all(c, h, 16) && !memcmp(h, "ORGB", 4));
+    if (h[1] == 9) return got;
+    assert(h[1] < 2 && !(got >> h[1] & 1) && h[2] == 1050 && h[3] == 10 && recv_all(c, b, 10)); memcpy(&ds, b, 4);
+    assert(ds == 10 && b[4] == 1 && !b[5] && !b[9]);
+    col[h[1]] = RGB3(b[6], b[7], b[8]); got |= 1 << h[1];
+  }
+}
+
 int main(void) {
   fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
   // the defaults look like version 0.4: Sweep goes left-right and back, Wave runs right on its old slant
@@ -158,5 +171,43 @@ int main(void) {
   assert(our_service(L"C:\\Program Files\\Canvas LED\\OpenRGB-1.1\\OpenRGB.exe", ours));        // added by hand without quotes
   assert(!our_service(L"\"C:\\Program Files\\OpenRGB\\OpenRGB.exe\"", ours));                   // the MSI's
   assert(!our_service(L"\"C:\\Program Files\\Canvas LED 2\\OpenRGB.exe\"", ours) && !our_service(L"", ours));
+  // RAM and GPU are slow
+  assert(ctrl_slow(1, "") && ctrl_slow(2, "") && ctrl_slow(0, "I2C: bus 0, address 0x71") && !ctrl_slow(5, "HID: x"));
+  for (int fps = 50; fps <= 144; fps += 47) {   // the cap holds on average at any frame rate
+    Ctrl s = {.slow = 1}, q = {0}; int a = 0, b = 0;
+    for (int i = 0; i < fps * 10; i++) { a += ctrl_due(&s, 5000 + i * 1000.0 / fps); b += ctrl_due(&q, 5000 + i * 1000.0 / fps); }
+    assert(abs(a - 300) <= 3 && b == fps * 10);
+  }
+  Ctrl late = {.slow = 1, .next = 100}; assert(ctrl_due(&late, 5000) && !ctrl_due(&late, 5017) && ctrl_due(&late, 5034));   // no burst after a pause
+  // what a server receives from a fast controller (0) and a slow one (1) that show the same color
+  WSADATA wsa; assert(!WSAStartup(MAKEWORD(2, 2), &wsa));
+  struct sockaddr_in sa = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; int sl = sizeof sa; DWORD to = 5000;
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); assert(!bind(ls, (struct sockaddr *)&sa, sl) && !listen(ls, 1) && !getsockname(ls, (struct sockaddr *)&sa, &sl));
+  G.net = (Net){.s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), .nctrl = 2, .ctrls = calloc(2, sizeof(Ctrl)), .frame = calloc(52, 1), .prev = calloc(52, 1), .frame_len = 52};
+  for (uint32_t k = 0; k < 2; k++) {
+    Item *it = push_item(&G.net.items, &G.net.nitems); it->ctrl = k; it->n = it->gw = it->gh = 1; it->gx = calloc(1, 2); it->gy = calloc(1, 2); it->col = calloc(1, 4); default_scale(it);
+    uint32_t h[5] = {0, k, 1050, 10, 10}; memcpy(h, "ORGB", 4); memcpy(G.net.frame + 26 * k, h, 20); G.net.frame[26 * k + 20] = 1;
+    G.net.ctrls[k] = (Ctrl){.n = 1, .off = 26 * k, .slow = k};
+  }
+  assert(!connect(G.net.s, (struct sockaddr *)&sa, sl)); SOCKET c = accept(ls, NULL, NULL); assert(c != INVALID_SOCKET);
+  setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, 4);
+  fx_defaults(); G.effect = CYCLE; G.blink = NULL; G.qpf.QuadPart = 1000000; G.last_send = 0;
+  double ms = 5000, step = 1000.0 / 60; uint32_t col[2]; int got = frame_at(c, ms, col), slow = 0, i = 0; assert(got == 3);
+  for (; i < 600 || got != 1 || ms - G.last_send > 500; i++) {   // moving, until a frame that skipped the slow one, well before the next keepalive
+    *clk() += 0.05; got = frame_at(c, ms += step, col); slow += got >> 1; assert(got & 1 && col[0] == G.net.items[0].col[0]);
+  }
+  assert(abs(slow - i / 2) <= i / 60 + 3 && col[1] != col[0]);
+  double froze = ms; do got = frame_at(c, ms += step, col); while (!got);   // frozen: the slow one still gets the last color, by itself and soon
+  assert(got == 2 && ms - froze <= 2 * 1000.0 / SLOW_FPS && col[1] == col[0] && col[0] == G.net.items[0].col[0]);
+  double full = G.last_send; do got = frame_at(c, ms += step, col); while (!got);   // then nothing at all until the keepalive, which is for both
+  assert(got == 3 && ms - full > 1000 && ms - full < 1001 + step);
+  G.net.items[1].own = OWN | 0x102030; for (i = 0; i < 6; i++) frame_at(c, ms += step, col);
+  for (i = slow = 0; i < 300; i++) {   // one moves, the other does not: that one gets the keepalive, on time, and nothing else
+    full = G.last_send; *clk() += 0.05; got = frame_at(c, ms += step, col); slow += got >> 1; assert(got == (G.last_send != full ? 3 : 1) && ms - G.last_send < 1001);
+  }
+  assert(slow == 4 || slow == 5); assert(col[1] == 0x102030);
+  to = 50; setsockopt(G.net.s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, 4);   // a server that stops reading: the connection is closed, the app goes on
+  for (i = 0; i < 1000000 && G.net.s != INVALID_SOCKET; i++) { G.last.QuadPart += 2000000; tick_leds(); }
+  assert(G.net.s == INVALID_SOCKET); closesocket(c); closesocket(ls);
   _wremove(f); puts("OK");
 }

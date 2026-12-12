@@ -37,6 +37,15 @@ jobs:
           if ($died) { throw "canvas-led.exe exited early: $($app.ExitCode)" }
           if (-not (Select-String 'led0=#ff8800' mock.log)) { throw 'canvas-led.cfg was not restored at startup' }
           exit $mock.ExitCode
+      - name: A moving effect at 60 fps reaches the keyboard in full and RAM at about 30 fps
+        run: |
+          "effect`t1`nfps`t60" | Set-Content canvas-led.cfg
+          $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '10', '40' -NoNewWindow -PassThru
+          $null = $mock.Handle
+          $app = Start-Process ./canvas-led.exe --tray -PassThru   # no window: painting it must not slow the frames on a runner
+          $mock.WaitForExit()
+          Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+          exit $mock.ExitCode
       - name: Unpack the bundle and start its OpenRGB (the runner is admin, like the UAC-elevated path)
         run: |
           $p = Start-Process ./canvas-led.exe --install -PassThru; $null = $p.Handle; $p.WaitForExit()   # not -Wait: that would also wait for a PawnIO setup that hangs, which --install gives up on
