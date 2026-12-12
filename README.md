@@ -2,7 +2,7 @@
 
 A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. 
 
-- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~160 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
+- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~175 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
 - **Light on resources.**
   - Visible: about 8% of one core at 60 fps with a full layout.
   - Minimized: about 0% (only LED output keeps running).
@@ -35,6 +35,12 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 | Hide | `H` or the Hide button. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and press Show to bring it back |
 | Rotate | `R` or the Rotate button |
 | Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
+| Pick an effect | Click a tile: Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle or Fire |
+| Save a look for an effect | **Preset 1–4**, next to the Effect title. Each effect has its own four. All of its settings (not the frame rate, which is shared) save themselves into the selected preset as you change them, and the effect comes back with the preset you last used |
+| Shape the effect | The sliders under Frame rate, such as the comet's **Size** and **Fade** ([all of them](#effects)) |
+| Set the direction | **Direction**, 0–360° (0 is right, 90 is up), for Wave, Sweep, Comet and Fire. Drag it, or use the mouse wheel over it for 1° steps (hold Shift for 10°). Sweep can also run **One way**; Cycle, Ripple and Spin have **Reverse** |
+| Move the center | **Center X** / **Center Y**, for Ripple and Spin |
+| Freeze an effect | Drag **Speed** to 0: it stops where it is, also after a restart |
 | Pick a color | Click a color swatch: drag in the square and hue bar, or click a preset |
 | Undo | `Ctrl+Z` (placement and settings; strip length lives in OpenRGB and is not undone) |
 | Save / load a layout | **Save** / **Load** above the canvas, or `Ctrl+S` / `Ctrl+O`. Save writes straight to the layout you have open; **Save as** (`Ctrl+Shift+S`) makes a new file |
@@ -55,6 +61,20 @@ Register-ScheduledTask -TaskName 'OpenRGB Server (Canvas LED)' `
   -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
 ```
 
+## Effects
+| Effect | Its own controls |
+|---|---|
+| Solid | |
+| Wave | Length of one rainbow, Saturation, Direction, Two colors instead of the rainbow |
+| Sweep | Blend (how soft the edge is), Direction, One way |
+| Breathe | Minimum (how dim it gets), background color |
+| Cycle | Saturation, Reverse |
+| Comet | Size (the fully lit head), Fade (the tail), Direction, background color |
+| Ripple | Spacing, Ring width, Center, Reverse |
+| Spin | Saturation, Center, Reverse |
+| Twinkle | Size, Density, background color |
+| Fire | Width and Height of the flames, Direction |
+
 ## Import a SignalRGB layout
 SignalRGB uses the same 320×200 canvas, so layouts carry over 1:1. That includes ARGB fan and strip components with their LED shapes and channel lengths. With OpenRGB running and Canvas LED closed:
 
@@ -65,7 +85,7 @@ python tools/import_signalrgb.py
 ## Build
 ```
 winget install zig.zig
-./build.ps1           # lean ~160 KB exe; uses an OpenRGB you installed
+./build.ps1           # lean ~175 KB exe; uses an OpenRGB you installed
 ./build.ps1 -Bundle   # standalone ~15 MB exe, as released
 ```
 
@@ -75,6 +95,8 @@ winget install zig.zig
 ## Test without hardware
 ```
 python tools/mock_openrgb.py 15     # fake OpenRGB server; asserts every packet the app sends
+zig cc -target x86_64-windows-gnu tools/test_fx.c -o build/test_fx.exe -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
+build/test_fx.exe                   # effects, presets and how layout files store them (create build/ first)
 ```
 
 ## How it works

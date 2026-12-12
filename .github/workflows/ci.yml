@@ -17,6 +17,11 @@ jobs:
           version: 0.17.1
       - name: Build (standalone, with the trimmed OpenRGB and PawnIO inside)
         run: ./build.ps1 -Bundle
+      - name: Test the effects and presets
+        run: |
+          zig cc -std=gnu17 -target x86_64-windows-gnu tools/test_fx.c -o build/test_fx.exe -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/test_fx.exe
       - name: Check Python tools compile
         run: python -m py_compile tools/import_signalrgb.py tools/mock_openrgb.py
       - name: Smoke test against the mock OpenRGB server

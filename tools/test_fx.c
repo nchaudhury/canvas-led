@@ -1,0 +1,70 @@
+// Checks the effects and their settings against the app's own source, with no window or hardware:
+//   zig cc -target x86_64-windows-gnu tools/test_fx.c -o test_fx.exe -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
+#include "../src/main.c"
+#undef NDEBUG
+#include <assert.h>
+
+static float light(uint32_t c) { return (c >> 16 & 255) + (c >> 8 & 255) + (c & 255); }
+static int far_apart(uint32_t a, uint32_t b) { int d = 0; for (int k = 0; k < 24; k += 8) d = maxi(d, abs((int)(a >> k & 255) - (int)(b >> k & 255))); return d; }
+// the color at fraction a of the way across the canvas in the effect's own direction
+static uint32_t at(int e, float a, float t) {
+  float r = look(e)->ang * 0.0174533f, c = cosf(r), s = sinf(r), l = (a - 0.5f) * (fabsf(c) * CW + fabsf(s) * CH);
+  return fx(e, 0.5f + l * c / CW, 0.5f - l * s / CH, t);
+}
+
+int main(void) {
+  fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
+  // the defaults look like version 0.4: Sweep goes left-right and back, Wave runs right on its old slant
+  for (float t = 0; t < 10; t += 0.07f) for (float u = 0; u <= 1; u += 0.1f) {
+    float p = fabsf(fr(t * 0.2f) * 2.f - 1.f) * 1.1f - 0.05f, shift = 0.5f;
+    assert(far_apart(fx(SWEEP, u, 0.3f, t), mix(0xffffff, 0, clampf((p - u) / 0.04f + 0.5f, 0, 1))) <= 3);
+    assert(far_apart(fx(WAVE, u, 0.3f, t), hue(u * 0.85f + 0.3f * 0.15f - t * 0.25f - shift)) <= 12);
+  }
+  for (int g = 0; g <= 360; g += 15) {   // every angle: things move from 0 to 1 along it
+    look(COMET)->ang = look(SWEEP)->ang = look(FIRE)->ang = look(WAVE)->ang = g; look(SWEEP)->flip = 1;
+    assert(light(at(COMET, 0.49f, 0.5f / 0.35f)) > 600 && at(COMET, 0.6f, 0.5f / 0.35f) == 0);   // head at the middle, dark ahead of it
+    assert(light(at(COMET, 0.69f, 0.7f / 0.35f)) > 600);                                          // later, further along
+    assert(at(SWEEP, 0.2f, 1.25f) == 0xffffff && at(SWEEP, 0.8f, 1.25f) == 0);                    // one way: color 1 moves in from the start
+    assert(at(SWEEP, 0.2f, 3.75f) == 0 && at(SWEEP, 0.8f, 3.75f) == 0xffffff);                    // then color 2 does
+    float base = 0, tip = 0; for (float t = 0; t < 20; t += 0.1f) { base += light(at(FIRE, 0.1f, t)); tip += light(at(FIRE, 0.9f, t)); }
+    assert(base > 2 * tip);
+    float l = fabsf(cosf(g * 0.0174533f)) * CW + fabsf(sinf(g * 0.0174533f)) * CH;
+    assert(far_apart(at(WAVE, 0.4f, 1), at(WAVE, 0.4f + 0.1f * 362 / l, 1.4f)) < 6);              // the same color, further along
+  }
+  for (int e = 0; e < NFX; e++) if (FX_FLIP[e]) {   // the switch does something
+    int d = 0; for (float u = 0.05f; u < 1; u += 0.1f) { look(e)->flip = 0; uint32_t c = fx(e, u, 0.3f, 2.1f); look(e)->flip = 1; d = maxi(d, far_apart(c, fx(e, u, 0.3f, 2.1f))); }
+    assert(d > 60);
+  }
+  fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
+  look(COMET)->size = 30; look(COMET)->fade = 10;   // a thick head and a short tail
+  assert(at(COMET, 0.25f, 0.5f / 0.35f) == 0xffffff && light(at(COMET, 0.15f, 0.5f / 0.35f)) < 400 && at(COMET, 0.05f, 0.5f / 0.35f) == 0);
+  look(SWEEP)->flip = 1;   // however soft the edge, each pass ends on a single color
+  for (float b = 1; b <= 100; b += 9) { look(SWEEP)->fade = b; assert(light(at(SWEEP, 1, 2.499f)) > 750 && light(at(SWEEP, 0, 2.501f)) > 750); }
+  look(TWINKLE)->c2 = 0x0000ff; look(TWINKLE)->fade = 5; int back = 0;
+  for (float u = 0; u < 1; u += 0.02f) back += fx(TWINKLE, u, 0.5f, 3) == 0x0000ff;
+  assert(back > 40);   // mostly background
+  look(RIPPLE)->fade = 10; int dark = 0; for (float u = 0; u < 1; u += 0.01f) dark += fx(RIPPLE, u, 0.5f, 3) == 0;
+  assert(dark > 80);   // thin rings
+  look(CYCLE)->fade = 0; assert(fx(CYCLE, 0, 0, 3) == 0xffffff);
+  look(BREATHE)->fade = 50; for (float t = 0; t < 5; t += 0.1f) assert(light(fx(BREATHE, 0, 0, t)) > 370);
+  fx_defaults(); EVERY_LOOK(l->px = 0.25f; l->py = 0.75f)   // a moved center: rings are even around it, and Spin's opposite sides are half the spectrum apart
+  for (float t = 0; t < 5; t += 0.3f) for (float o = 0.02f; o < 0.25f; o += 0.05f) {
+    assert(far_apart(fx(RIPPLE, 0.25f - o, 0.75f, t), fx(RIPPLE, 0.25f + o, 0.75f, t)) < 4);
+    assert(far_apart(fx(SPIN, 0.25f - o, 0.75f, t), fx(SPIN, 0.25f + o, 0.75f, t) ^ 0xffffff) < 4);
+  }
+  // layout files: settings come back, bad values are clamped, a file without them resets to the defaults
+  wchar_t f[MAX_PATH + 32]; cfg_path(f, L"test_fx.cfg");
+  fx_defaults(); G.effect = FIRE; G.slot[WAVE] = 2; G.slot[FIRE] = 3; G.fps = 60; *look(WAVE) = (Look){0, 0.5f, 0x123456, 0xabcdef, 1, 37, 1, 0.25f, 1, 500, 40}; G.t[WAVE][2] = 12.345; G.t[FIRE][3] = 7;
+  Snap a, b; snap_take(&a);
+  assert(save_cfg_to(f, 0)); fx_defaults(); G.effect = 0; load_cfg(f, 0); snap_take(&b);
+  assert(snap_eq(&a, &b) && look(WAVE)->ang == 37 && G.look[WAVE][0].ang == 344);          // each effect returns to its last used preset
+  assert(fabs(G.t[WAVE][2] - 12.345) < 1e-5 && G.t[FIRE][3] == 0);                         // speed 0 comes back at the moment it stopped
+  FILE *o = _wfopen(f, L"w");   // version 0.4: one set of settings, which every preset starts from
+  fputs("effect\t1\nspeed\t2\nbright\t0.5\nc1\tff8800\nc2\t00ff00\nrainbow\t1\nfps\t30\n", o); fclose(o); load_cfg(f, 0);
+  EVERY_LOOK(assert(l->speed == 2 && l->bright == 0.5f && l->c1 == 0xff8800 && l->c2 == (FX_BACK[e] ? 0 : 0x00ff00) && l->size == FX_SIZE[e].def && l->fade == FX_FADE[e].def && l->rainbow && l->ang == (e == WAVE ? 344 : e == FIRE ? 90 : 0) && !l->flip && l->px == 0.5f && !G.slot[e]))
+  o = _wfopen(f, L"w");
+  fputs("effect\t1\npreset\t1\t3\t1\t-1 nan 1ffffff 0 9 999 9 nan 7 nan 0 -3\npreset\t10\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t-1\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t1\t4\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t2\t1\t1\t1 1\n", o); fclose(o); load_cfg(f, 0);
+  Look want = {0, 0, 0xffffff, 0, 1, 360, 1, 0, 1, 60, 0};
+  assert(G.slot[WAVE] == 3 && !memcmp(look(WAVE), &want, sizeof want) && G.t[WAVE][3] == 0 && G.slot[SWEEP] == 0);   // clamped, and lines that make no sense are skipped
+  _wremove(f); puts("OK");
+}

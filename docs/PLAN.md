@@ -14,7 +14,7 @@
 | UI | Embedded browser engine | Plain Win32 + GDI, software renderer into one DIB |
 | Effects | HTML canvas pages | Analytic `color = f(u, v, t)` functions, evaluated only at LED positions |
 | Hardware | Own JS plugin per device | The **OpenRGB SDK server** (TCP 6742). Open source, and supports Razer, Corsair, Gigabyte Fusion 2 and ARGB controllers |
-| Size | Hundreds of MB | One exe of about 160 KB, no runtime |
+| Size | Hundreds of MB | One exe of about 175 KB, no runtime |
 
 **Why analytic effects:** device output never rasterizes a canvas. Each frame is one function call per LED, a few hundred evaluations, so CPU use is near zero when the window is minimized. The on-screen preview rasterizes the same function at quarter resolution, and only while the window is visible.
 
@@ -37,7 +37,11 @@
 - The layout is saved to `canvas-led.cfg` next to the exe, keyed by `device|location|zone`. Writes go to a temp file and are then renamed into place.
 
 ## Effects
-Solid, Wave, Sweep, Breathe and Cycle. Controls are speed, brightness and two colors.
+Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle and Fire.
+
+- Each effect has four presets, and comes back with the one last used. A preset holds speed (0 freezes the effect in place), brightness, two colors, rainbow, the direction in degrees, the center point, a switch (reverse, one way, two colors) and two more sliders, size and fade, whose meaning and range each effect sets in `FX_SIZE` and `FX_FADE`. The frame rate is shared.
+- There is no save step: a change goes straight into the selected preset and is stored with the layout.
+- Layouts from before presets set every preset of every effect, so they look the same after an upgrade.
 
 ## Performance rules
 - Full repaints only on input. Animation ticks repaint just the canvas rectangle.
@@ -61,6 +65,8 @@ Solid, Wave, Sweep, Breathe and Cycle. Controls are speed, brightness and two co
 Game integrations, a plugin store, macros, cooling, monitoring, an HTML effect engine, and accounts.
 
 ## Testing
+`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets and how layout files store them.
+
 `tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB and motherboard controllers.
 
 It asserts that every UPDATELEDS payload is well formed, that its color count matches the controller, and that it handles RESIZEZONE. It reports packets received and FPS.
