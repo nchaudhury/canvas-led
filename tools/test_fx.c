@@ -264,5 +264,23 @@ int main(void) {
   to = 50; setsockopt(G.net.s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, 4);   // a server that stops reading: the connection is closed, the app goes on
   for (i = 0; i < 1000000 && G.net.s != INVALID_SOCKET; i++) { G.last.QuadPart += 2000000; tick_leds(); }
   assert(G.net.s == INVALID_SOCKET); closesocket(c); closesocket(ls);
+  {  // a controller may not claim more than 65535 LEDs in total: 3 zones of 30000 add nothing, 2 zones of 30 are taken
+    Net t = {0}; t.ctrls = calloc(2, sizeof(Ctrl)); assert(t.ctrls);
+    uint32_t cnts[2][3] = {{30000, 30000, 30000}, {30, 30, 0}}; int nz[2] = {3, 2};
+    for (int v = 0; v < 2; v++) {
+      uint8_t b[256], *p = b; uint16_t u;
+#define P16(x) (u = (uint16_t)(x), memcpy(p, &u, 2), p += 2)
+#define P32(x) (memcpy(p, (uint32_t[]){(uint32_t)(x)}, 4), p += 4)
+#define PS(s) (P16(sizeof s), memcpy(p, s, sizeof s), p += sizeof s)
+      P32(0); P32(0); PS("Dev"); PS("V"); PS("D"); PS("1"); PS("S"); PS("test:none"); P16(0); P32(0); P16(nz[v]);
+      for (int z = 0; z < nz[v]; z++) { PS("Z"); P32(0); P32(0); P32(0); P32(cnts[v][z]); P16(0); P16(0); }
+      P16(0); P16(cnts[v][0] + cnts[v][1] + cnts[v][2]);
+      assert(p - b <= (int)sizeof b);
+      int r = parse_ctrl(&t, INVALID_SOCKET, 0, b, (uint32_t)(p - b), 4);
+      if (!v) assert(r == 0 && t.nitems == 0); else assert(r == 60 && t.nitems == 2);
+    }
+    for (int k = 0; k < t.nitems; k++) free_item(&t.items[k]);
+    free(t.items); free(t.ctrls);
+  }
   DeleteFileW(f); puts("OK");
 }

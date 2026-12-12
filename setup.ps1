@@ -29,7 +29,9 @@ $python = (Get-Command py, python -ErrorAction SilentlyContinue | Select-Object 
 Write-Host "`nCanvas LED setup`n"
 Line $hasOpenRGB 'OpenRGB installed (talks to your devices)'
 # always wanted: RAM and many motherboards sit on SMBus, which OpenRGB cannot even see without it
-Line $hasPawnIO 'PawnIO driver installed (RAM and other SMBus devices)'
+$pawnVer = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*PawnIO*' -or $_.DisplayName -like 'PawnIO*' } | Select-Object -First 1).DisplayVersion
+$pawnOld = $pawnVer -and ($pawnVer -as [version]) -and [version]$pawnVer -lt [version]'2.2.0'
+Line $hasPawnIO ('PawnIO driver installed (RAM and other SMBus devices)' + $(if ($pawnVer) { ", version $pawnVer" }) + $(if ($pawnOld) { ': old. To update by hand, uninstall PawnIO, then run: winget install namazso.PawnIO' }))   # not counted in $needed: setup does not upgrade it
 Line (-not $running) ('No rival RGB apps running' + $(if ($running) { ': ' + (($running.Name | Sort-Object -Unique) -join ', ') }))
 Line ($instances -le 1) "One OpenRGB at most ($instances running)"
 if ($import) { Line ([bool]$python) ('SignalRGB layout found, will be imported' + $(if (-not $python) { ' (needs Python: skipped)' })) }
@@ -62,6 +64,15 @@ if (-not $admin) {
   $openrgb = Find-OpenRGB
   if (-not $openrgb) { throw 'OpenRGB did not install' }
   if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
+
+  # block OpenRGB from the network (inbound), for the exe the service runs if there is one; loopback is not affected. A failure only warns.
+  try {
+    $svcExe = (Get-CimInstance Win32_Service -Filter "Name='OpenRGB'" -ErrorAction SilentlyContinue).PathName -replace '^\s*"?([^"]*?\.exe).*$', '$1'
+    $fwExe = if ($svcExe -and (Test-Path $svcExe)) { $svcExe } else { $openrgb }
+    $fw = Get-NetFirewallRule -Name 'CanvasLED-OpenRGB' -ErrorAction SilentlyContinue
+    if (-not $fw) { $null = New-NetFirewallRule -Name 'CanvasLED-OpenRGB' -DisplayName 'Canvas LED: block OpenRGB from the network' -Direction Inbound -Action Block -Profile Any -Program $fwExe }
+    elseif (($fw | Get-NetFirewallApplicationFilter).Program -ne $fwExe) { $fw | Set-NetFirewallRule -Program $fwExe }
+  } catch { Write-Host "`nCould not add the firewall rule for OpenRGB: $_" -ForegroundColor Yellow }
 
   # restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
   # with the OpenRGB service (its MSI or --install adds it), that service is the one copy: stop any other OpenRGB, restart the service

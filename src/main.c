@@ -504,6 +504,7 @@ static void add_item(Net *n, int ctrl, const char *dev, const char *loc, const c
   if (nzones > 1) { int d = MultiByteToWideChar(CP_UTF8, 0, dev, -1, NULL, 0) + 1; if (d < (int)wcslen(it->name)) it->lab = d; }
   it->ctrl = ctrl; it->zone = zi; it->led0 = led0; it->n = (int)cnt; it->lmin = (int)lmin; it->lmax = (int)lmax;
   it->gx = calloc(cnt + 1, 2); it->gy = calloc(cnt + 1, 2); it->col = calloc(cnt + 1, 4);
+  if (!it->gx || !it->gy || !it->col) { free_item(it); n->nitems--; return; }
   if (type == 2 && map && mw && mh && mw <= 4096 && mh <= 4096) {
     it->gw = (int)mw; it->gh = (int)mh;
     for (uint32_t y = 0; y < mh; y++) for (uint32_t x = 0; x < mw; x++) {
@@ -573,7 +574,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
       map = r.p + r.i; r.i += ml - 8u;
     }
     if (proto >= 4) { uint16_t ns = rd16(&r); for (int k = 0; k < ns && !r.bad; k++) { rdstr(&r, tmp, sizeof tmp); skip(&r, 12); } }
-    if (r.bad || cnt > 65535) break;
+    if (r.bad || cnt > 65535 || led0 + cnt > 65535 || z > 1023) { r.bad = 1; break; }   // bound what a server can claim, before allocating for it
     if (cnt || lmax > lmin) add_item(n, idx, name, loc, zn, nz, z, led0, cnt, lmin, lmax, type, mh, mw, map);
     led0 += (int)cnt;
   }
@@ -663,7 +664,8 @@ static void split_components(void) {
       strcpy(ni->key, sh->key); wcscpy(ni->name, sh->name);
       ni->ctrl = it.ctrl; ni->zone = it.zone; ni->led0 = it.led0 + off; ni->n = c; ni->gw = sh->w; ni->gh = sh->h;
       ni->gx = malloc(2 * c + 2); ni->gy = malloc(2 * c + 2); ni->col = calloc(c + 1, 4);
-      for (int i = 0; i < c && ni->gx && ni->gy; i++) { ni->gx[i] = sh->xy[2 * i]; ni->gy[i] = sh->xy[2 * i + 1]; }
+      if (!ni->gx || !ni->gy || !ni->col) { free_item(ni); nout--; break; }
+      for (int i = 0; i < c; i++) { ni->gx[i] = sh->xy[2 * i]; ni->gy[i] = sh->xy[2 * i + 1]; }
       default_scale(ni); off += c;
     }
     if (first >= 0 && off >= it.n && (it.n || sum)) { free_item(&it); continue; }
