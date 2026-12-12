@@ -173,9 +173,10 @@ int main(void) {
   assert(!our_service(L"\"C:\\Program Files\\Canvas LED 2\\OpenRGB.exe\"", ours) && !our_service(L"", ours));
   // RAM and GPU are slow
   assert(ctrl_slow(1, "") && ctrl_slow(2, "") && ctrl_slow(0, "I2C: bus 0, address 0x71") && !ctrl_slow(5, "HID: x"));
-  for (int fps = 50; fps <= 144; fps += 47) {   // the cap holds on average at any frame rate
-    Ctrl s = {.slow = 1}, q = {0}; int a = 0, b = 0;
-    for (int i = 0; i < fps * 10; i++) { a += ctrl_due(&s, 5000 + i * 1000.0 / fps); b += ctrl_due(&q, 5000 + i * 1000.0 / fps); }
+  static const int rates[] = {30, 50, 60, 97, 144};
+  for (int k = 0; k < 10; k++) {   // the cap holds on average at any frame rate, with even frames and with ones up to 1 ms early or late
+    Ctrl s = {.slow = 1}, q = {0}; int a = 0, b = 0, fps = rates[k / 2];
+    for (int i = 0; i < fps * 10; i++) { double ms = 5000 + i * 1000.0 / fps + k % 2 * (rnd(i, 0) / 32768.0 - 1); a += ctrl_due(&s, ms); b += ctrl_due(&q, ms); }
     assert(abs(a - 300) <= 3 && b == fps * 10);
   }
   Ctrl late = {.slow = 1, .next = 100}; assert(ctrl_due(&late, 5000) && !ctrl_due(&late, 5017) && ctrl_due(&late, 5034));   // no burst after a pause
@@ -201,6 +202,10 @@ int main(void) {
   assert(got == 2 && ms - froze <= 2 * 1000.0 / SLOW_FPS && col[1] == col[0] && col[0] == G.net.items[0].col[0]);
   double full = G.last_send; do got = frame_at(c, ms += step, col); while (!got);   // then nothing at all until the keepalive, which is for both
   assert(got == 3 && ms - full > 1000 && ms - full < 1001 + step);
+  for (i = slow = 0; i < 300; i++) {   // the app at 30 fps, frames up to 1 ms early or late, keepalives in between: the slow one gets them all
+    *clk() += 0.05; slow += frame_at(c, ms + (i + 1) * 1000.0 / 30 + rnd(i, 0) / 32768.0 - 1, col) >> 1;
+  }
+  ms += 10000; assert(slow >= 297);
   G.net.items[1].own = OWN | 0x102030; for (i = 0; i < 6; i++) frame_at(c, ms += step, col);
   for (i = slow = 0; i < 300; i++) {   // one moves, the other does not: that one gets the keepalive, on time, and nothing else
     full = G.last_send; *clk() += 0.05; got = frame_at(c, ms += step, col); slow += got >> 1; assert(got == (G.last_send != full ? 3 : 1) && ms - G.last_send < 1001);

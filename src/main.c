@@ -821,7 +821,7 @@ SMALL_END
 
 static int ctrl_due(Ctrl *c, double ms) {   // may it get a frame now? counts as sent if so
   if (!c->slow) return 1;
-  if (ms < c->next) return 0;
+  if (ms < c->next - 4) return 0;   // frames jitter: at 30 fps an exact check would refuse one that is a hair early, and double that interval
   const double gap = 1000.0 / SLOW_FPS; c->next = (ms - c->next > gap ? ms : c->next) + gap;   // a fixed schedule, so the average holds at any frame rate
   return 1;
 }
