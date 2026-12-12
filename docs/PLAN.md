@@ -14,7 +14,7 @@
 | UI | Embedded browser engine | Plain Win32 + GDI, software renderer into one DIB |
 | Effects | HTML canvas pages | Analytic `color = f(u, v, t)` functions, evaluated only at LED positions |
 | Hardware | Own JS plugin per device | The **OpenRGB SDK server** (TCP 6742). Open source, and supports Razer, Corsair, Gigabyte Fusion 2 and ARGB controllers |
-| Size | Hundreds of MB | One exe of about 175 KB, no runtime |
+| Size | Hundreds of MB | One exe of about 160 KB, no runtime |
 
 **Why analytic effects:** device output never rasterizes a canvas. Each frame is one function call per LED, a few hundred evaluations, so CPU use is near zero when the window is minimized. The on-screen preview rasterizes the same function at quarter resolution, and only while the window is visible.
 
@@ -49,7 +49,9 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle and Fire.
 - No painting while minimized.
 - The preview samples the effect every 4 px and interpolates. Effects that do not vary down the canvas compute one row and copy it.
 - Name tags are rendered once into 8-bit masks and blended each frame, so animation frames run no GDI text.
-- Built with `-O2`: about 40 KB more than `-Os`, for roughly half the drawing time.
+- Built with `-O2`, for roughly half the drawing time of `-Os`. Code that does not run every frame is built small instead (`SMALL_BEGIN` / `SMALL_END` in `main.c`), which saves about 20 KB.
+- LEDs are computed and sent only by the frame clock, and drags repaint with it too, so a 1000 Hz mouse does not add work.
+- The glow around LEDs is drawn four pixels at a time with SSE2.
 
 ## Overlapping devices
 - The canvas is painted in layers (shade, outlines, halos, LEDs, tags, selection), not device by device, so no device dims or hides another. The shade behind devices does not stack.

@@ -2,7 +2,7 @@
 
 A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. 
 
-- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~175 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
+- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~160 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
 - **Light on resources.**
   - Visible: about 8% of one core at 60 fps with a full layout.
   - Minimized: about 0% (only LED output keeps running).
@@ -85,7 +85,7 @@ python tools/import_signalrgb.py
 ## Build
 ```
 winget install zig.zig
-./build.ps1           # lean ~175 KB exe; uses an OpenRGB you installed
+./build.ps1           # lean ~160 KB exe; uses an OpenRGB you installed
 ./build.ps1 -Bundle   # standalone ~15 MB exe, as released
 ```
 

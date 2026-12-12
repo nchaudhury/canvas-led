@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <emmintrin.h>   // SSE2: every x64 CPU has it
 
 #define CW 320.0f           // canvas size in units; same space as SignalRGB so layouts import 1:1
 #define CH 200.0f
@@ -31,6 +32,9 @@
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
 #endif
 #define MAX_SAVED 512
+// Everything is built with -O2; between these two, code that does not run every frame is built small instead.
+#define SMALL_BEGIN _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+#define SMALL_END _Pragma("clang attribute pop")
 enum { SOLID, WAVE, SWEEP, BREATHE, CYCLE, COMET, RIPPLE, SPIN, TWINKLE, FIRE, NFX };   // canvas-led.cfg stores these numbers: only add at the end
 
 // Pure greys: the lights are the only color on screen, and nothing tints how you judge them.
@@ -128,6 +132,7 @@ static int S(float v) { return (int)(v * G.s + 0.5f); }
 static float clampf(float v, float a, float b) { return v > a ? v < b ? v : b : a; }   // NaN (a layout file can say "nan") becomes a
 static int mini(int a, int b) { return a < b ? a : b; }
 static int maxi(int a, int b) { return a > b ? a : b; }
+static int clampi(int v, int a, int b) { return maxi(a, mini(v, b)); }   // a wins when the range is empty
 
 // ---------------------------------------------------------------- colors & effects
 #define RGB3(r, g, b) (((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
@@ -224,6 +229,7 @@ static void default_scale(Item *it) {
   it->sx = it->sy = big == 1 ? 10.f : fminf(5.f, 160.f / big);
 }
 
+SMALL_BEGIN
 // ---------------------------------------------------------------- persistence
 // canvas-led.cfg, tab separated:  effect|speed|bright|c1|c2|rainbow <v>
 //   (those describe the effect in use; alone, as in older files, they set every preset of every effect)
@@ -290,7 +296,7 @@ static void load_cfg(const wchar_t *path, int own) {
     ln[strcspn(ln, "\r\n")] = 0;
     int n = 0; for (char *p = strtok(ln, "\t"); p && n < 8; p = strtok(NULL, "\t")) v[n++] = p;
     if (n < 2) continue;
-    if (!strcmp(v[0], "effect")) { G.effect = mini(maxi(atoi(v[1]), 0), NFX - 1); fx_defaults(); }
+    if (!strcmp(v[0], "effect")) { G.effect = clampi(atoi(v[1]), 0, NFX - 1); fx_defaults(); }
     else if (!strcmp(v[0], "speed")) { float k = clampf((float)atof(v[1]), 0, 3.f); EVERY_LOOK(l->speed = k) }
     else if (!strcmp(v[0], "bright")) { float k = clampf((float)atof(v[1]), 0, 1); EVERY_LOOK(l->bright = k) }
     else if (!strcmp(v[0], "c1")) { uint32_t c = strtoul(v[1], NULL, 16) & 0xffffff; EVERY_LOOK(l->c1 = c) }
@@ -301,11 +307,11 @@ static void load_cfg(const wchar_t *path, int own) {
       if (e < 0 || e >= NFX || i < 0 || i >= NPRE) continue;
       const Knob *a = &FX_SIZE[e], *b = &FX_FADE[e];
       if (sscanf(v[4], "%f %f %x %x %d %d %d %f %f %f %f %f", &l.speed, &l.bright, &l.c1, &l.c2, &l.rainbow, &l.ang, &l.flip, &l.px, &l.py, &t, &l.size, &l.fade) != 12) continue;
-      G.look[e][i] = (Look){clampf(l.speed, 0, 3), clampf(l.bright, 0, 1), l.c1 & 0xffffff, l.c2 & 0xffffff, l.rainbow != 0, mini(maxi(l.ang, 0), 360), l.flip != 0,
+      G.look[e][i] = (Look){clampf(l.speed, 0, 3), clampf(l.bright, 0, 1), l.c1 & 0xffffff, l.c2 & 0xffffff, l.rainbow != 0, clampi(l.ang, 0, 360), l.flip != 0,
                             clampf(l.px, 0, 1), clampf(l.py, 0, 1), clampf(l.size, a->min, a->max), clampf(l.fade, b->min, b->max)};
       G.t[e][i] = clampf(t, 0, 1e6f); if (atoi(v[3])) G.slot[e] = i;
     }
-    else if (!strcmp(v[0], "fps")) G.fps = maxi(10, mini(atoi(v[1]), 144));
+    else if (!strcmp(v[0], "fps")) G.fps = clampi(atoi(v[1]), 10, 144);
     // only from our own file: a layout from someone else must not choose where Save writes
     else if (own && !strcmp(v[0], "file") && n == 3) { G.edited = atoi(v[1]) != 0; if (!MultiByteToWideChar(CP_UTF8, 0, v[2], -1, G.file, MAX_PATH)) G.file[0] = 0; }
     else if (!strcmp(v[0], "item") && (n == 7 || n == 8) && G.nsaved < MAX_SAVED) {
@@ -316,11 +322,11 @@ static void load_cfg(const wchar_t *path, int own) {
       Shape *sh = realloc(G.shapes, (G.nshapes + 1) * sizeof(Shape)); if (!sh) break;
       G.shapes = sh; sh = &sh[G.nshapes]; memset(sh, 0, sizeof *sh);
       snprintf(sh->key, sizeof sh->key, "%s", v[1]); MultiByteToWideChar(CP_UTF8, 0, v[2], -1, sh->name, 96); sh->name[95] = 0;   // a name that does not fit is left unterminated
-      sh->w = mini(maxi(atoi(v[3]), 1), 4096); sh->h = mini(maxi(atoi(v[4]), 1), 4096);
+      sh->w = clampi(atoi(v[3]), 1, 4096); sh->h = clampi(atoi(v[4]), 1, 4096);
       sh->xy = malloc(4 * 1024 + 4);
       for (char *p = v[5]; sh->xy && *p && sh->n < 1024;) {
         int x, y, used; if (sscanf(p, "%d,%d%n", &x, &y, &used) != 2) break;
-        sh->xy[2 * sh->n] = (uint16_t)mini(maxi(x, 0), sh->w - 1); sh->xy[2 * sh->n + 1] = (uint16_t)mini(maxi(y, 0), sh->h - 1);
+        sh->xy[2 * sh->n] = (uint16_t)clampi(x, 0, sh->w - 1); sh->xy[2 * sh->n + 1] = (uint16_t)clampi(y, 0, sh->h - 1);
         sh->n++; p += used; while (*p == ' ') p++;
       }
       if (sh->n) G.nshapes++; else free(sh->xy);
@@ -408,6 +414,7 @@ static Item *push_item(Item **items, int *n) {
   Item *a = realloc(*items, (*n + 1) * sizeof(Item)); if (!a) return NULL;
   *items = a; memset(&a[*n], 0, sizeof(Item)); return &a[(*n)++];
 }
+static void free_item(Item *it) { free(it->gx); free(it->gy); free(it->col); free(it->lm); }
 static void add_item(Net *n, int ctrl, const char *dev, const char *loc, const char *zone, int nzones, int zi, int led0,
                      uint32_t cnt, uint32_t lmin, uint32_t lmax, int type, uint32_t mh, uint32_t mw, const uint8_t *map) {
   Item *it = push_item(&n->items, &n->nitems); if (!it) return;
@@ -469,7 +476,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
   for (int k = 0; k < nl && !r.bad; k++) { rdstr(&r, tmp, sizeof tmp); skip(&r, 4); }
   int ncol = rd16(&r);
   if (r.bad || led0 != ncol) {                         // malformed: drop this controller's items
-    for (int k = first; k < n->nitems; k++) { free(n->items[k].gx); free(n->items[k].gy); free(n->items[k].col); }
+    for (int k = first; k < n->nitems; k++) free_item(&n->items[k]);
     n->nitems = first; return 0;
   }
   send_pkt(s, idx, 1100, NULL, 0);                      // SETCUSTOMMODE
@@ -481,7 +488,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
 }
 
 static void free_net(Net *n) {
-  for (int k = 0; k < n->nitems; k++) { free(n->items[k].gx); free(n->items[k].gy); free(n->items[k].col); free(n->items[k].lm); }
+  for (int k = 0; k < n->nitems; k++) free_item(&n->items[k]);
   free(n->items); free(n->ctrls); free(n->frame); free(n->prev);
 }
 static DWORD WINAPI net_thread(LPVOID hwnd) {
@@ -540,7 +547,7 @@ static void split_components(void) {
     size_t pl = (size_t)snprintf(pre, sizeof pre, "%s#", it.key);
     for (int s = 0; s < G.nshapes; s++) if (!strncmp(G.shapes[s].key, pre, pl)) { if (first < 0) first = s; sum += G.shapes[s].n; }
     if (first >= 0 && it.lmax > it.lmin && it.n != sum && G.shapes[first].tried < 3 && n->s != INVALID_SOCKET) {
-      int32_t v[2] = {it.zone, maxi(it.lmin, mini(it.lmax, sum))};   // capped retries: a server that clamps must not loop us
+      int32_t v[2] = {it.zone, clampi(sum, it.lmin, it.lmax)};   // capped retries: a server that clamps must not loop us
       G.shapes[first].tried++; resized |= send_pkt(n->s, (uint32_t)it.ctrl, 1000, v, 8);
     }
     for (int s = first < 0 ? G.nshapes : first; s < G.nshapes && off < it.n; s++) {
@@ -552,7 +559,7 @@ static void split_components(void) {
       for (int i = 0; i < c && ni->gx && ni->gy; i++) { ni->gx[i] = sh->xy[2 * i]; ni->gy[i] = sh->xy[2 * i + 1]; }
       default_scale(ni); off += c;
     }
-    if (first >= 0 && off >= it.n && (it.n || sum)) { free(it.gx); free(it.gy); free(it.col); continue; }
+    if (first >= 0 && off >= it.n && (it.n || sum)) { free_item(&it); continue; }
     if (off) {   // LEDs past the last component stay as a plain strip
       it.led0 += off; it.n -= off; it.gw = it.n; it.gh = 1; it.lmin = it.lmax = 0;
       for (int i = 0; i < it.n; i++) { it.gx[i] = (uint16_t)i; it.gy[i] = 0; }
@@ -586,7 +593,7 @@ static void adopt(Net *n) {
 }
 static void resize_zone(Item *it, int delta) {  // ARGB strip length lives in OpenRGB; re-enumerate after
   if (G.net.s == INVALID_SOCKET || it->lmax <= it->lmin) return;
-  int32_t v[2] = {it->zone, maxi(it->lmin, mini(it->lmax, it->n + delta))};
+  int32_t v[2] = {it->zone, clampi(it->n + delta, it->lmin, it->lmax)};
   if (v[1] == it->n) return;
   strcpy(G.sel_key, it->key);
   send_pkt(G.net.s, (uint32_t)it->ctrl, 1000, v, 8);
@@ -664,6 +671,8 @@ static int install_bundle(void) {
   return (INT_PTR)ShellExecuteW(NULL, L"open", path, SERVER_ARGS, dir, SW_SHOWMINNOACTIVE) <= 32;
 }
 #endif
+
+SMALL_END
 
 // Evaluate the effect at every LED and write the frame; send to OpenRGB if anything changed.
 static void tick_leds(void) {
@@ -744,6 +753,16 @@ static inline uint32_t addc(uint32_t d, uint32_t c, uint32_t g) {  // d + c * g/
   uint32_t r = (d >> 16 & 255) + ((c >> 16 & 255) * g >> 8), gg = (d >> 8 & 255) + ((c >> 8 & 255) * g >> 8), b = (d & 255) + ((c & 255) * g >> 8);
   return RGB3(r > 255 ? 255 : r, gg > 255 ? 255 : gg, b > 255 ? 255 : b);
 }
+static void glow_row(uint32_t *d, const uint8_t *g, int n, uint32_t c) {   // addc over a row, four pixels at a time
+  __m128i z = _mm_setzero_si128(), k = _mm_unpacklo_epi8(_mm_set1_epi32((int)c), z); int i = 0, v;
+  for (; i + 4 <= n; i += 4) {
+    memcpy(&v, g + i, 4); if (!v) continue;
+    __m128i m = _mm_cvtsi32_si128(v); m = _mm_unpacklo_epi8(m, m); m = _mm_unpacklo_epi8(m, m);   // each coverage byte to all four channels
+    __m128i lo = _mm_srli_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(m, z), k), 8), hi = _mm_srli_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(m, z), k), 8);
+    _mm_storeu_si128((void *)(d + i), _mm_adds_epu8(_mm_loadu_si128((void *)(d + i)), _mm_packus_epi16(lo, hi)));
+  }
+  for (; i < n; i++) d[i] = addc(d[i], c, g[i]);
+}
 // A round LED of diameter d: its soft additive halo (glow), or the antialiased disc itself. Masks are built once per diameter.
 #define LED_MAX 64
 static struct { int m; uint8_t *core, *glow; } MK[LED_MAX + 1];
@@ -764,10 +783,11 @@ static void led(int cx, int cy, int d, uint32_t c, int glow) {
   int x0 = maxi(cx - e, k.left), y0 = maxi(cy - e, k.top), x1 = mini(cx + e + 1, k.right), y1 = mini(cy + e + 1, k.bottom);
   for (int y = y0; y < y1; y++) {
     uint32_t *row = P + y * PW; const uint8_t *q = (glow ? MK[d].glow : MK[d].core) + (y - cy + R) * m - cx + R;
-    if (glow) { for (int x = x0; x < x1; x++) if (q[x]) row[x] = addc(row[x], c, q[x]); }
+    if (glow) glow_row(row + x0, q + x0, x1 - x0, c);
     else for (int x = x0; x < x1; x++) if (q[x]) row[x] = lerp8(c, row[x], q[x] + (q[x] >> 7));
   }
 }
+SMALL_BEGIN
 static void txt(HFONT f, uint32_t c, int x, int y, int w, int h, const wchar_t *s, UINT fl) {
   SelectObject(G.mdc, f); SetTextColor(G.mdc, cref(c));
   RECT r = {x, y, x + w, y + h}; DrawTextW(G.mdc, s, -1, &r, fl | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
@@ -880,6 +900,7 @@ static int hot_item(void) {   // hovered on the canvas or in the device list
   return k < G.net.nitems ? k : -1;
 }
 
+SMALL_END
 // Painted in layers (shade, outlines, halos, LEDs, tags, selection), never device by device, so an overlapping
 // device cannot dim or cut up another one.
 static void paint_canvas(void) {
@@ -927,6 +948,7 @@ static void paint_canvas(void) {
     txtr(G.f_ui, C_TEXT, c, G.connecting || G.net.s != INVALID_SOCKET ? L"Looking for devices\x2026" : L"No devices yet. Start OpenRGB with its SDK server on (port 6742).", DT_CENTER);
 }
 
+SMALL_BEGIN
 static void slider(RECT r, float k, int id) {
   int cy = (r.top + r.bottom) / 2 + S(1), w = rw(r), kx = r.left + (int)(w * k), hot = G.hover == id || G.slider == id;
   rrect(r.left, cy - S(2), w, S(4), S(2), C_LINE);
@@ -1137,6 +1159,8 @@ static int hit(int x, int y) {
   return k >= 0 ? 2000 + k : PtInRect(&G.canvas, p) ? 1 : 0;
 }
 static void redraw(void) { G.full = 1; InvalidateRect(G.hwnd, NULL, FALSE); }
+// While dragging, the next frame repaints: a mouse reports up to 1000 moves a second. At a low frame rate that would lag, so repaint now.
+static void redraw_drag(void) { if (G.fps < 30) redraw(); else G.full = 1; }
 static void set_slider(int id, int x) {
   RECT r = *slider_px(id); float k = clampf((float)(x - r.left) / rw(r), 0, 1);
   if (id == 200) cur()->speed = k < 0.02f ? 0 : 3.f * k; else if (id == 201) cur()->bright = k; else if (id == 204) cur()->px = k; else if (id == 205) cur()->py = k;
@@ -1355,21 +1379,21 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_MOUSEMOVE: {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     if (!G.tracking) { TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, hwnd, 0}; TrackMouseEvent(&t); G.tracking = 1; }
-    if (G.slider) { set_slider(G.slider, x); redraw(); }
-    else if (G.drag >= 10) { pick_at(x, y); tick_leds(); redraw(); }
+    if (G.slider) { set_slider(G.slider, x); redraw_drag(); }
+    else if (G.drag >= 10) { pick_at(x, y); redraw_drag(); }
     else if (G.drag == 2 && G.sel >= 0) {   // corner drag sets the box size; X and Y scale independently
       Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
       float w = clampf((x - G.canvas.left) / ppu - G.dox - it->x, 1, CW - it->x), h = clampf((y - G.canvas.top) / ppu - G.doy - it->y, 1, CH - it->y);
       int odd = it->rot & 1;   // on a quarter turn the box's width spans the grid's rows
       float a = clampf(w / (odd ? it->gh : it->gw), 0.2f, 60.f), b = clampf(h / (odd ? it->gw : it->gh), 0.2f, 60.f);
       if (odd) { it->sy = a; it->sx = b; } else { it->sx = a; it->sy = b; }
-      clamp_item(it); mark_dirty(); tick_leds(); redraw();
+      clamp_item(it); mark_dirty(); redraw_drag();
     } else if (G.drag && G.sel >= 0) {
       Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
       float nx = roundf((x - G.canvas.left) / ppu - G.dox), ny = roundf((y - G.canvas.top) / ppu - G.doy);   // snap to whole canvas units
       if (!G.moved && fabsf(nx - it->x) < 1 && fabsf(ny - it->y) < 1) return 0;   // a click, not a drag yet
       G.moved = 1; it->x = nx; it->y = ny;
-      clamp_item(it); mark_dirty(); tick_leds(); redraw();
+      clamp_item(it); mark_dirty(); redraw_drag();
     } else { int h = hit(x, y); if (h != G.hover) { G.hover = h; redraw(); } }
     return 0;
   }
@@ -1393,19 +1417,19 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     int d = GET_WHEEL_DELTA_WPARAM(wp), h = hit(p.x, p.y);
     if (h >= 2000 || h == 500) { if (h != 500) G.sel = h - 2000; G.in_list = 0; checkpoint(1); transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
     else if (h == 206) { checkpoint(3); cur()->ang = ((cur()->ang + 3600 + d / 120 * (GetKeyState(VK_SHIFT) < 0 ? 10 : 1)) % 360); mark_dirty(); }
-    else if (PtInRect(&G.list, p)) G.list_first = maxi(0, mini(G.list_first - d / 120, G.net.nitems - list_rows()));
+    else if (PtInRect(&G.list, p)) G.list_first = clampi(G.list_first - d / 120, 0, G.net.nitems - list_rows());
     redraw(); return 0;
   }
   case WM_KEYDOWN:
     if (GetKeyState(VK_CONTROL) < 0) {
-      if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); tick_leds(); layout(); redraw(); } }
+      if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); layout(); redraw(); } }
       else if (wp == 'S' || wp == 'O') layout_file(wp == 'O' ? LOAD : GetKeyState(VK_SHIFT) < 0 ? SAVE_AS : SAVE);
       return 0;
     }
     if (wp == VK_ESCAPE && G.pick) { G.pick = 0; redraw(); return 0; }
     if (G.sel < 0) return 0;
     if (G.in_list && (wp == VK_UP || wp == VK_DOWN)) {
-      G.sel = maxi(0, mini(G.sel + (wp == VK_UP ? -1 : 1), G.net.nitems - 1));
+      G.sel = clampi(G.sel + (wp == VK_UP ? -1 : 1), 0, G.net.nitems - 1);
       G.list_first = maxi(G.sel - list_rows() + 1, mini(G.list_first, G.sel));   // keep it in view
       redraw(); return 0;
     }
@@ -1497,3 +1521,4 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
   WSACleanup();
   return 0;
 }
+SMALL_END
