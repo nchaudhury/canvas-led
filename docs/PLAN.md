@@ -56,7 +56,7 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 - The glow around LEDs is drawn four pixels at a time with SSE2.
 
 ## Panel
-- Three cards that fold (Effects, Effect settings, Devices) scroll as one. Which are folded is a `closed` line in `canvas-led.cfg`, not in layout files. So is the `snap` line of the Snap to grid switch under the canvas.
+- Three cards that fold (Effects, Effect settings, Devices) scroll as one. Which are folded is a `closed` line in `canvas-led.cfg`, not in layout files. So are the `snap` line of the Snap to grid switch under the canvas and the `side` line of the panel's width, set by dragging its left edge.
 - The selection's properties sit below them in a card of their own, so opening one never moves the list under the pointer. X, Y, W and H act on the box around the selection, so they work on several devices too.
 - `layout()` places everything, and runs before each full paint. Contents of a folded card go far off screen instead of being special-cased.
 

@@ -130,5 +130,13 @@ int main(void) {
     G.drag = 0;
   }
   assert(save_cfg_to(f, 1)); G.snap = 0; load_cfg(f, 0); assert(!G.snap); load_cfg(f, 1); assert(G.snap);   // remembered, but not by layout files
+  // the panel's edge: dragging it widens the panel and shrinks the canvas, within limits that follow the window; a click alone changes nothing
+  layout(); int pl = G.panel.left, cw = rw(G.canvas), gx = pl - 6, gy = G.H / 2; assert(rw(G.panel) == 312 && click_at(gx, gy) == 704);
+  #define DRAG_TO(x) (wndproc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(gx, gy)), wndproc(NULL, WM_MOUSEMOVE, 0, MAKELPARAM(x, gy)), wndproc(NULL, WM_LBUTTONUP, 0, MAKELPARAM(x, gy)), layout())
+  DRAG_TO(gx); assert(G.panel.left == pl);
+  DRAG_TO(gx - 200); assert(G.panel.left == pl - 200 && rw(G.canvas) < cw && G.canvas.right < G.grip.left && !G.drag);
+  G.W = 846; layout(); assert(rw(G.panel) == 312); G.W = 1264; layout(); assert(rw(G.panel) == 512);   // a small window only borrows the space
+  assert(save_cfg_to(f, 1)); G.side = 0; load_cfg(f, 0); assert(!G.side); load_cfg(f, 1); assert(G.side == 512);
+  gx = G.panel.left - 6; DRAG_TO(0); assert(rw(G.panel) == 1264 - 548); gx = G.panel.left - 6; DRAG_TO(1263); assert(rw(G.panel) == 312);
   _wremove(f); puts("OK");
 }

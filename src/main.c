@@ -120,6 +120,7 @@ static struct {
   Item *blink; DWORD blink_at;          // device just clicked on the canvas: it flashes blue while every other LED is off
   RECT top, panel, info, canvas, fxr[NFX], slotr[NPRE], spd, brt, fpsr, pxr, pyr, sizer, fader, angr, flipr, colr, sw1, sw2, rbw, list, savebtn, asbtn, loadbtn;
   RECT view, sec[3]; int closed, scroll, total;   // the panel's cards (FXS, SETS, DEVS) and the window they scroll in; closed: one bit per folded card; total: their height
+  RECT grip; int side;                  // the strip that drags the panel wider, and the width asked for, in 96 dpi pixels (0: the narrowest)
   RECT snapr; int snap;                 // the Snap to grid switch under the canvas, and whether it is on
   RECT dock, dockx, fld[4], rotr[4], colbtn, folr, minus, plus, visr;   // properties of the selected device, below the cards
   int edit; wchar_t ebuf[8];            // the field being typed into (420 + i, 0 = none) and the text so far; empty: the old value is still selected
@@ -347,7 +348,7 @@ static int save_cfg_to(const wchar_t *path, int own) {   // own: canvas-led.cfg,
     for (int k = 0; k < s->n; k++) fprintf(f, "%d,%d%s", s->xy[2 * k], s->xy[2 * k + 1], k + 1 < s->n ? " " : "");
     fputc('\n', f);
   }
-  if (own) fprintf(f, "closed\t%d\nsnap\t%d\n", G.closed, G.snap);
+  if (own) fprintf(f, "closed\t%d\nsnap\t%d\nside\t%d\n", G.closed, G.snap, G.side);
   if (own && G.file[0]) {
     char u[MAX_PATH * 3]; WideCharToMultiByte(CP_UTF8, 0, G.file, -1, u, sizeof u, NULL, NULL);
     fprintf(f, "file\t%d\t%s\n", G.edited, u);
@@ -388,6 +389,7 @@ static void load_cfg(const wchar_t *path, int own) {
     else if (own && !strcmp(v[0], "file") && n == 3) { G.edited = atoi(v[1]) != 0; if (!MultiByteToWideChar(CP_UTF8, 0, v[2], -1, G.file, MAX_PATH)) G.file[0] = 0; }
     else if (own && !strcmp(v[0], "closed")) G.closed = atoi(v[1]) & 7;
     else if (own && !strcmp(v[0], "snap")) G.snap = atoi(v[1]) != 0;
+    else if (own && !strcmp(v[0], "side")) G.side = clampi(atoi(v[1]), 0, 9999);
     else if (!strcmp(v[0], "item") && (n == 7 || n == 8) && G.nsaved < MAX_SAVED) {
       typeof(G.saved[0]) *s = &G.saved[G.nsaved++];
       s->x = (float)atof(v[1]); s->y = (float)atof(v[2]); s->sx = clampf((float)atof(v[3]), 0.2f, 60.f);
@@ -881,9 +883,11 @@ static void four(RECT *r, int x, int w, int y, int h) {   // four equal boxes si
   int g = S(6);
   for (int i = 0; i < 4; i++) SetRect(&r[i], x + i * (w + g) / 4, y, x + (i + 1) * (w + g) / 4 - g, y + h);
 }
+static int panel_w(int w) { return clampi(w, S(312), G.W - S(548)); }   // from what its rows need to what the canvas can spare: the smallest window has room for the narrowest only
 static void layout(void) {
   int W = G.W, H = G.H, m = S(20), head = S(46), foot = S(32);
-  SetRect(&G.panel, W - S(328), S(4), W - S(16), H - S(12));
+  SetRect(&G.panel, W - S(16) - panel_w(S(G.side)), S(4), W - S(16), H - S(12));
+  SetRect(&G.grip, G.panel.left - S(12), G.panel.top, G.panel.left, G.panel.bottom);
   // left side, as one block from the top: status row, canvas, hint
   int aw = maxi(G.panel.left - 2 * m, 16), ah = maxi(H - S(16) - head - foot, 10), cw = aw, ch = (int)(aw * CH / CW);
   if (ch > ah) { ch = ah; cw = (int)(ah * CW / CH); }
@@ -1272,6 +1276,7 @@ static void paint_all(void) {
   if (nsel()) paint_props();
   if (G.net.nitems) txtr(G.f_small, C_DIM, G.info, L"Click a device to edit it \x00b7 Drag to move \x00b7 Ctrl+click or drag a box to select several \x00b7 Scroll to resize \x00b7 R to rotate \x00b7 H to hide \x00b7 Ctrl+Z to undo", DT_END_ELLIPSIS);
   toggle(G.snapr, G.snap, 1, 703, L"Snap to grid");
+  rrect(G.grip.left + S(4), (G.grip.top + G.grip.bottom) / 2 - S(20), S(4), S(40), S(2), G.hover == 704 || G.drag == 4 ? C_DIM : C_LINE);
   if (G.pick) paint_picker();   // last: it sits over the panel
 }
 
@@ -1309,6 +1314,7 @@ static int hit(int x, int y) {
   if (PtInRect(&G.loadbtn, p)) return 701;
   if (PtInRect(&G.asbtn, p)) return 702;
   if (PtInRect(&G.snapr, p)) return 703;
+  if (PtInRect(&G.grip, p)) return 704;
   int ns = nsel();
   if (ns && PtInRect(&G.dock, p)) {
     if (PtInRect(&G.dockx, p)) return 405;
@@ -1553,6 +1559,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       G.drag = 20 + h - 420; G.moved = 0; G.dox = x; G.doy = v[h - 420]; SetCapture(hwnd);
     }
     else if (h == 703 || (h >= 800 && h < 803)) { if (h == 703) G.snap ^= 1; else G.closed ^= 1 << (h - 800); G.dirty = 1; G.dirty_at = GetTickCount(); }   // not part of the layout file: it does not count as edited
+    else if (h == 704) { G.drag = 4; G.dox = x - G.panel.left; SetCapture(hwnd); }
     else if (h == 600 || h == 601) { G.drag = 10 + h - 600; SetCapture(hwnd); pick_at(x, y); }
     else if (h >= 610 && h < 618) { pick_set(PRESET[h - 610]); pick_sync(); }
     else if (h >= 700 && h <= 702) layout_file(h - 700);
@@ -1591,6 +1598,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (G.snap) { cx = fmaxf(cx, (floorf(bx / GRID) + 1) * GRID); cy = fmaxf(cy, (floorf(by / GRID) + 1) * GRID); }   // never past the first grid line, or a thin device would collapse
       scale_sel(bx, by, clampf(cx - bx, 1, CW - bx) / w, clampf(cy - by, 1, CH - by) / h, 0);
       mark_dirty(); redraw_drag();
+    } else if (G.drag == 4) {   // like the cards' folds, not part of the layout file
+      G.side = (int)(panel_w(G.panel.right - x + (int)G.dox) / G.s + 0.5f); G.dirty = 1; G.dirty_at = GetTickCount(); redraw_drag();
     } else if (G.drag == 3) {
       RECT r = {mini(x, (int)G.dox), mini(y, (int)G.doy), maxi(x, (int)G.dox), maxi(y, (int)G.doy)}, o;
       IntersectRect(&G.box, &r, &G.canvas); select_only(-1);
@@ -1609,8 +1618,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_SETCURSOR:
     if (LOWORD(lp) == HTCLIENT) {
       POINT p; GetCursorPos(&p); ScreenToClient(hwnd, &p);
-      int h = G.drag == 2 ? 500 : G.drag >= 20 ? 400 + G.drag : G.drag ? 0 : hit(p.x, p.y);
-      if (h == 500 || (h >= 420 && h < 424)) { SetCursor(LoadCursor(NULL, h == 500 ? IDC_SIZENWSE : h == G.edit ? IDC_IBEAM : IDC_SIZEWE)); return TRUE; }
+      int h = G.drag == 2 ? 500 : G.drag == 4 ? 704 : G.drag >= 20 ? 400 + G.drag : G.drag ? 0 : hit(p.x, p.y);
+      if (h == 500 || h == 704 || (h >= 420 && h < 424)) { SetCursor(LoadCursor(NULL, h == 500 ? IDC_SIZENWSE : h == G.edit ? IDC_IBEAM : IDC_SIZEWE)); return TRUE; }
     }
     break;
   case WM_MOUSELEAVE: G.tracking = 0; if (G.hover) { G.hover = 0; redraw(); } return 0;
