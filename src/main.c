@@ -26,6 +26,7 @@
 #define WM_TRAY (WM_APP + 3)     // tray icon callback
 #define IDM_SHOW 1
 #define IDM_EXIT 2
+#define IDM_AUTOSTART 3
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
 #endif
@@ -44,6 +45,7 @@
 
 // Segoe Fluent Icons / Segoe MDL2 Assets code points (same in both)
 #define IC_SAVE   L"\xE74E"
+#define IC_SAVEAS L"\xE792"
 #define IC_OPEN   L"\xE838"
 #define IC_ROTATE L"\xE7AD"
 #define IC_HIDE   L"\xED1A"
@@ -79,7 +81,7 @@ typedef struct {
 
 typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; } Pose;   // an item's placement, by key
 // Undo step: every setting plus the placement of every item, taken just before a change.
-typedef struct { int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; int n; Pose *p; } Snap;
+typedef struct { int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; int n; Pose *p; int load; } Snap;   // load: taken before a layout file was loaded
 #define NUNDO 64
 
 static const wchar_t *FX_NAME[NFX] = {L"Solid", L"Wave", L"Sweep", L"Breathe", L"Cycle"};
@@ -90,12 +92,14 @@ static struct {
   int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; double t; LARGE_INTEGER qpf, last;
   Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
   int sel, drag, slider, hover, list_first, full, tracking, was_sel, moved; float dox, doy;
-  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, colr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, loadbtn;
+  RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, colr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, asbtn, loadbtn;
   RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 0 = closed), its HSV
   int y_cap_fx, y_cap_dev, row_h;
   Pose saved[MAX_SAVED]; int nsaved;
   Snap undo[NUNDO]; int nundo;
   Shape *shapes; int nshapes;
+  wchar_t file[MAX_PATH]; int edited;   // the layout file Save writes to ("" = none yet), and whether it is behind what is on screen
+  DWORD launch_at;                      // tick from which OpenRGB may be started
   int dirty; DWORD dirty_at; char sel_key[256]; volatile LONG frame_pending;
 } G;
 
@@ -170,6 +174,7 @@ static void default_scale(Item *it) {
 // canvas-led.cfg, tab separated:  effect|speed|bright|c1|c2|rainbow <v>
 //   item  <x> <y> <sx> <sy> <rot> [<hidden>] <key>   (hidden is absent in older files)
 //   shape <key> <name> <w> <h> <x,y x,y ...>      (LED coords in physical order)
+//   file  <edited> <path>                         (canvas-led.cfg only: the layout file that was open)
 static int find_saved(const char *key) {
   for (int i = 0; i < G.nsaved; i++) if (!strcmp(G.saved[i].key, key)) return i;
   return -1;
@@ -190,7 +195,7 @@ static void remember_all(void) {
 static void cfg_path(wchar_t *p, const wchar_t *name) {
   GetModuleFileNameW(NULL, p, MAX_PATH); wcscpy(wcsrchr(p, L'\\') + 1, name);
 }
-static int save_cfg_to(const wchar_t *path) {
+static int save_cfg_to(const wchar_t *path, int own) {   // own: canvas-led.cfg, which also remembers the open layout file
   wchar_t tmp[MAX_PATH + 32];
   if (wcslen(path) >= MAX_PATH) return 0;
   wcscpy(tmp, path); wcscat(tmp, L".tmp");
@@ -206,14 +211,18 @@ static int save_cfg_to(const wchar_t *path) {
     for (int k = 0; k < s->n; k++) fprintf(f, "%d,%d%s", s->xy[2 * k], s->xy[2 * k + 1], k + 1 < s->n ? " " : "");
     fputc('\n', f);
   }
+  if (own && G.file[0]) {
+    char u[MAX_PATH * 3]; WideCharToMultiByte(CP_UTF8, 0, G.file, -1, u, sizeof u, NULL, NULL);
+    fprintf(f, "file\t%d\t%s\n", G.edited, u);
+  }
   // write-then-rename so a crash mid-save never corrupts the layout
   return !fclose(f) && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING);
 }
 static void save_cfg(void) {
   wchar_t path[MAX_PATH + 32]; cfg_path(path, L"canvas-led.cfg");
-  save_cfg_to(path); G.dirty = 0;
+  save_cfg_to(path, 1); G.dirty = 0;
 }
-static void load_cfg(const wchar_t *path) {
+static void load_cfg(const wchar_t *path, int own) {
   FILE *f = _wfopen(path, L"r"); if (!f) return;
   static char ln[16384]; char *v[8];
   while (fgets(ln, sizeof ln, f)) {
@@ -227,6 +236,8 @@ static void load_cfg(const wchar_t *path) {
     else if (!strcmp(v[0], "c2")) G.c2 = strtoul(v[1], NULL, 16) & 0xffffff;
     else if (!strcmp(v[0], "rainbow")) G.rainbow = atoi(v[1]) != 0;
     else if (!strcmp(v[0], "fps")) G.fps = maxi(10, mini(atoi(v[1]), 144));
+    // only from our own file: a layout from someone else must not choose where Save writes
+    else if (own && !strcmp(v[0], "file") && n == 3) { G.edited = atoi(v[1]) != 0; if (!MultiByteToWideChar(CP_UTF8, 0, v[2], -1, G.file, MAX_PATH)) G.file[0] = 0; }
     else if (!strcmp(v[0], "item") && (n == 7 || n == 8) && G.nsaved < MAX_SAVED) {
       typeof(G.saved[0]) *s = &G.saved[G.nsaved++];
       s->x = (float)atof(v[1]); s->y = (float)atof(v[2]); s->sx = clampf((float)atof(v[3]), 0.2f, 60.f);
@@ -247,7 +258,7 @@ static void load_cfg(const wchar_t *path) {
   }
   fclose(f);
 }
-static void mark_dirty(void) { G.dirty = 1; G.dirty_at = GetTickCount(); }
+static void mark_dirty(void) { G.dirty = G.edited = 1; G.dirty_at = GetTickCount(); }
 
 // ---------------------------------------------------------------- undo
 static void snap_take(Snap *s) {
@@ -272,6 +283,7 @@ static int undo_step(void) {  // restores the newest step that differs from now 
   Snap cur; snap_take(&cur); int done = 0;
   while (G.nundo && !done) {
     Snap *s = &G.undo[--G.nundo];
+    if (s->load) { G.file[0] = 0; G.dirty = 1; }   // back before a load: Save must not put the older layout into the loaded file
     if (!snap_eq(s, &cur)) {
       G.effect = s->effect; G.rainbow = s->rainbow; G.fps = s->fps; G.speed = s->speed; G.bright = s->bright; G.c1 = s->c1; G.c2 = s->c2;
       for (int i = 0; i < s->n; i++)
@@ -705,7 +717,9 @@ static void layout(void) {
   SetRect(&G.canvas, cx, cy, cx + cw, cy + ch);
   SetRect(&G.top, cx, S(4), cx + cw, cy - S(10));
   SetRect(&G.info, cx, G.canvas.bottom + S(12), cx + cw, G.canvas.bottom + foot);
-  SetRect(&G.savebtn, G.top.right - S(80), G.top.top, G.top.right, G.top.bottom);
+  SetRect(&G.asbtn, G.top.right - (G.file[0] ? S(104) : 0), G.top.top, G.top.right, G.top.bottom);   // Save as: only once Save has a file of its own
+  int sr = G.file[0] ? G.asbtn.left - S(8) : G.top.right;
+  SetRect(&G.savebtn, sr - S(80), G.top.top, sr, G.top.bottom);
   SetRect(&G.loadbtn, G.savebtn.left - S(88), G.top.top, G.savebtn.left - S(8), G.top.bottom);
   SetRect(&G.hidebtn, G.info.right - S(88), G.info.top, G.info.right, G.info.bottom);
   SetRect(&G.rotbtn, G.hidebtn.left - S(104), G.info.top, G.hidebtn.left - S(8), G.info.bottom);
@@ -948,12 +962,17 @@ static void paint_all(void) {
   for (int k = 0; k < G.net.nitems; k++) if (!G.net.items[k].lm) label_mask(&G.net.items[k]);
   place_labels();
   fill(0, 0, PW, PH, C_BG);
-  wchar_t b[160]; int on = G.net.s != INVALID_SOCKET;
+  wchar_t b[160], st[300]; int on = G.net.s != INVALID_SOCKET;
   disc(G.top.left + S(5), (G.top.top + G.top.bottom) / 2, S(8), on ? 0x3ddc84 : G.connecting ? 0xffb020 : 0xff5c5c);
   if (on) swprintf(b, 160, L"OpenRGB \x00b7 %d device%ls", G.nctrl_seen, G.nctrl_seen == 1 ? L"" : L"s");
   else swprintf(b, 160, G.connecting ? L"Connecting to OpenRGB\x2026" : L"OpenRGB offline \x00b7 retrying");
-  txt(G.f_ui, C_DIM, G.top.left + S(18), G.top.top, G.loadbtn.left - G.top.left - S(26), rh(G.top), b, DT_END_ELLIPSIS);
+  if (G.file[0]) {
+    const wchar_t *nm = wcsrchr(G.file, L'\\'), *dot; nm = nm ? nm + 1 : G.file; dot = wcsrchr(nm, L'.');
+    swprintf(st, 300, L"%.*ls \x00b7 %ls \x00b7 %ls", mini(dot ? (int)(dot - nm) : 99, 99), nm, G.edited ? L"edited" : L"saved", b);
+  } else wcscpy(st, b);
+  txt(G.f_ui, C_DIM, G.top.left + S(18), G.top.top, G.loadbtn.left - G.top.left - S(26), rh(G.top), st, DT_END_ELLIPSIS);
   button(G.loadbtn, 701, IC_OPEN, L"Load"); button(G.savebtn, 700, IC_SAVE, L"Save");
+  if (G.file[0]) button(G.asbtn, 702, IC_SAVEAS, L"Save as");
   paint_panel();
   paint_canvas();
   if (G.sel >= 0) {
@@ -997,6 +1016,7 @@ static int hit(int x, int y) {
   }
   if (PtInRect(&G.savebtn, p)) return 700;
   if (PtInRect(&G.loadbtn, p)) return 701;
+  if (PtInRect(&G.asbtn, p)) return 702;
   for (int i = 0; i < NFX; i++) if (PtInRect(&G.fxr[i], p)) return 100 + i;
   RECT s1 = G.spd, s2 = G.brt, s3 = G.fpsr; InflateRect(&s1, S(8), S(6)); InflateRect(&s2, S(8), S(6)); InflateRect(&s3, S(8), S(6));
   if (PtInRect(&s1, p)) return 200;
@@ -1031,23 +1051,33 @@ static void pick_at(int x, int y) {   // G.drag 10: saturation/value square, 11:
   else G.ph = clampf((float)(x - G.hur.left) / rw(G.hur), 0, 0.999f);
   pick_set(hsv(G.ph, G.ps, G.pv));
 }
-static void layout_file(int save) {   // Ctrl+S / Ctrl+O: canvas-led.cfg is saved on its own; these copy it to and from any file
-  wchar_t f[MAX_PATH] = L"layout.cfg";
+static void opened(const wchar_t *f) {   // f is now the open layout and matches the screen
+  if (f != G.file) wcscpy(G.file, f);
+  mark_dirty(); G.edited = 0; layout();
+}
+// Save writes straight to the open layout file; with none open, and for Save as, it asks where.
+// What is on screen is also kept in canvas-led.cfg on its own, so it survives an exit without Save.
+enum { SAVE, LOAD, SAVE_AS };
+static void layout_file(int op) {
+  wchar_t f[MAX_PATH]; wcscpy(f, G.file[0] ? G.file : L"layout.cfg");
   OPENFILENAMEW o = {sizeof o}; o.hwndOwner = G.hwnd; o.lpstrFile = f; o.nMaxFile = MAX_PATH; o.lpstrDefExt = L"cfg";
   o.lpstrFilter = L"Canvas LED layout (*.cfg)\0*.cfg\0All files\0*.*\0";
-  if (save) {
+  if (op != LOAD) {
     o.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
-    if (GetSaveFileNameW(&o) && !save_cfg_to(f)) MessageBoxW(G.hwnd, L"Could not save the layout there.", L"Canvas LED", MB_ICONWARNING);
+    if ((op == SAVE_AS || !G.file[0]) && !GetSaveFileNameW(&o)) return;
+    if (save_cfg_to(f, 0)) opened(f); else MessageBoxW(G.hwnd, L"Could not save the layout there.", L"Canvas LED", MB_ICONWARNING);
     return;
   }
   f[0] = 0; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetOpenFileNameW(&o)) return;
-  checkpoint(0);   // a load can be undone like any other change
+  char head[8] = ""; FILE *t = _wfopen(f, L"r"); if (t) { fread(head, 1, 7, t); fclose(t); }   // every layout starts with its effect
+  if (strcmp(head, "effect\t")) { MessageBoxW(G.hwnd, L"That file is not a Canvas LED layout.", L"Canvas LED", MB_ICONWARNING); return; }   // Save would overwrite it
+  checkpoint(0); G.undo[G.nundo - 1].load = 1;   // a load can be undone like any other change
   for (int i = 0; i < G.nshapes; i++) free(G.shapes[i].xy);
   free(G.shapes); G.shapes = NULL; G.nshapes = 0; G.nsaved = 0;
-  load_cfg(f);
+  load_cfg(f, 0);
   for (int k = 0; k < G.net.nitems; k++) { int i = find_saved(G.net.items[k].key); if (i >= 0) put_pose(&G.net.items[k], &G.saved[i]); }
-  G.pick = 0; mark_dirty();
+  G.pick = 0; opened(f);
   reconnect_now();   // re-enumerate so the file's fan/strip shapes split their zones
 }
 static void transform(Item *it, int rot, float k) {  // rotate/scale about the item's center
@@ -1100,7 +1130,25 @@ static DWORD WINAPI pace_thread(LPVOID hwnd) {
   }
 }
 
+static UINT taskbar_msg;   // "TaskbarCreated": Explorer (re)started, so the tray icon has to be added again
+static void tray_add(HWND hwnd) {
+  NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1, NIF_ICON | NIF_MESSAGE | NIF_TIP, WM_TRAY, LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1))};
+  wcscpy(nid.szTip, L"Canvas LED"); Shell_NotifyIconW(NIM_ADD, &nid);
+}
+// "Start with Windows": a Run entry of the current user that starts this exe in the tray. An entry for an exe that has moved counts as off.
+static int autostart(int toggle) {
+  static const wchar_t *RUN = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", *NAME = L"Canvas LED";
+  wchar_t exe[MAX_PATH], want[MAX_PATH + 16], have[MAX_PATH + 16]; DWORD sz = sizeof have;
+  if (GetModuleFileNameW(NULL, exe, MAX_PATH) >= MAX_PATH) return 0;
+  swprintf(want, MAX_PATH + 16, L"\"%ls\" --tray", exe);
+  int on = !RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, NULL, have, &sz) && !_wcsicmp(have, want);
+  if (toggle && on) RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+  else if (toggle) RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ, want, (DWORD)(wcslen(want) + 1) * sizeof(wchar_t));
+  return on;
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == taskbar_msg && msg) { tray_add(hwnd); return 0; }
   switch (msg) {
   case WM_CREATE: {
     G.hwnd = hwnd; G.s = GetDpiForWindow(hwnd) / 96.f;
@@ -1117,8 +1165,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (app_mode) app_mode(1);                                // SetPreferredAppMode(AllowDark), ordinal only: the tray menu follows Windows' dark mode
     G.mdc = CreateCompatibleDC(NULL); SetBkMode(G.mdc, TRANSPARENT);
     make_fonts();
-    NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1, NIF_ICON | NIF_MESSAGE | NIF_TIP, WM_TRAY, LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1))};
-    wcscpy(nid.szTip, L"Canvas LED"); Shell_NotifyIconW(NIM_ADD, &nid);   // shortcut: tray icon is not re-added if Explorer restarts
+    tray_add(hwnd);
     HANDLE th = CreateThread(NULL, 0, pace_thread, hwnd, 0, NULL);
     if (th) { SetThreadPriority(th, THREAD_PRIORITY_TIME_CRITICAL); CloseHandle(th); }
     return 0;
@@ -1164,7 +1211,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_NET:
     G.connecting = 0; G.full = 1;
     if (lp) { Net *n = (Net *)lp; G.nctrl_seen = n->nctrl; adopt(n); G.last_send = 0; }
-    else { G.last_try = GetTickCount(); launch_openrgb(); }
+    else { G.last_try = GetTickCount(); if ((int)(G.last_try - G.launch_at) >= 0) launch_openrgb(); }
     return 0;
   case WM_LBUTTONDOWN: {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), h = hit(x, y);
@@ -1179,7 +1226,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     else if (h == 300 || h == 301) { checkpoint(0); G.pick = h - 299; pick_sync(); }
     else if (h == 600 || h == 601) { G.drag = 10 + h - 600; SetCapture(hwnd); pick_at(x, y); }
     else if (h >= 610 && h < 618) { pick_set(PRESET[h - 610]); pick_sync(); }
-    else if (h == 700 || h == 701) { layout_file(h == 700); }
+    else if (h >= 700 && h <= 702) layout_file(h - 700);
     else if (h == 302) { G.rainbow = !G.rainbow; mark_dirty(); }
     else if (h == 400) transform(&G.net.items[G.sel], 1, 1);
     else if (h == 403) { G.net.items[G.sel].hidden ^= 1; mark_dirty(); }
@@ -1241,8 +1288,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
   case WM_KEYDOWN:
     if (GetKeyState(VK_CONTROL) < 0) {
-      if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); tick_leds(); redraw(); } }
-      else if (wp == 'S' || wp == 'O') layout_file(wp == 'S');
+      if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); tick_leds(); layout(); redraw(); } }
+      else if (wp == 'S' || wp == 'O') layout_file(wp == 'O' ? LOAD : GetKeyState(VK_SHIFT) < 0 ? SAVE_AS : SAVE);
       return 0;
     }
     if (wp == VK_ESCAPE && G.pick) { G.pick = 0; redraw(); return 0; }
@@ -1274,15 +1321,17 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (LOWORD(lp) == WM_LBUTTONUP) { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
     else if (LOWORD(lp) == WM_RBUTTONUP) {
       HMENU m = CreatePopupMenu(); POINT p; GetCursorPos(&p);
-      AppendMenuW(m, MF_STRING, IDM_SHOW, L"Show"); AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, IDM_EXIT, L"Exit");
+      AppendMenuW(m, MF_STRING, IDM_SHOW, L"Show"); AppendMenuW(m, autostart(0) ? MF_CHECKED : MF_STRING, IDM_AUTOSTART, L"Start with Windows"); AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, IDM_EXIT, L"Exit");
       SetForegroundWindow(hwnd);   // required, or the menu does not dismiss on outside click
       TrackPopupMenu(m, TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, NULL); DestroyMenu(m);
     }
     return 0;
   case WM_COMMAND:
     if (LOWORD(wp) == IDM_SHOW) { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
+    else if (LOWORD(wp) == IDM_AUTOSTART) autostart(1);
     else if (LOWORD(wp) == IDM_EXIT) { quitting = 1; DestroyWindow(hwnd); }
     return 0;
+  case WM_ENDSESSION: if (wp && G.dirty) save_cfg(); return 0;   // shutdown and sign-out never send WM_DESTROY
   case WM_DESTROY: {
     NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1}; Shell_NotifyIconW(NIM_DELETE, &nid);
     save_cfg(); PostQuitMessage(0); return 0;
@@ -1301,12 +1350,21 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     return 2;  // this build carries no OpenRGB: setup.ps1 falls back to winget
 #endif
   }
+  // One instance: closing only hides to the tray, and a second copy would fight the first over the LEDs and canvas-led.cfg.
+  HWND other = FindWindowW(L"CanvasLED", NULL); int tray = !strcmp(cmd, "--tray");
+  if (other) {
+    DWORD pid; GetWindowThreadProcessId(other, &pid); AllowSetForegroundWindow(pid);
+    if (!tray) PostMessageW(other, WM_COMMAND, IDM_SHOW, 0);
+    return 0;
+  }
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
   G.speed = 1; G.bright = 1; G.fps = 60; G.effect = 2; G.c1 = 0x00e5ff; G.c2 = 0xff2d95;
   G.sel = -1; G.net.s = INVALID_SOCKET; G.last_try = GetTickCount() - 3000;
   QueryPerformanceFrequency(&G.qpf); QueryPerformanceCounter(&G.last);
-  wchar_t cfg[MAX_PATH + 32]; cfg_path(cfg, L"canvas-led.cfg"); load_cfg(cfg);
+  wchar_t cfg[MAX_PATH + 32]; cfg_path(cfg, L"canvas-led.cfg"); load_cfg(cfg, 1);
+  G.launch_at = GetTickCount() + (tray ? 30000 : 0);   // at sign-in, give an OpenRGB that also starts then time to come up
+  taskbar_msg = RegisterWindowMessageW(L"TaskbarCreated");
   WNDCLASSW wc = {0};
   wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = L"CanvasLED";
   wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
@@ -1315,7 +1373,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
   HWND hwnd = CreateWindowExW(0, L"CanvasLED", L"Canvas LED", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                               MulDiv(1280, dpi, 96), MulDiv(720, dpi, 96), NULL, NULL, hi, NULL);
   if (!hwnd) return 1;
-  ShowWindow(hwnd, show);
+  if (!tray) ShowWindow(hwnd, show);
   MSG m;
   while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
   if (G.net.s != INVALID_SOCKET) closesocket(G.net.s);

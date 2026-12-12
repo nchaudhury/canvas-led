@@ -36,9 +36,10 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 | Set ARGB strip length | `+` / `−` (stored in OpenRGB) |
 | Pick a color | Click a color swatch: drag in the square and hue bar, or click a preset |
 | Undo | `Ctrl+Z` (placement and settings; strip length lives in OpenRGB and is not undone) |
-| Save / load a layout | **Save** / **Load** above the canvas, or `Ctrl+S` / `Ctrl+O` |
+| Save / load a layout | **Save** / **Load** above the canvas, or `Ctrl+S` / `Ctrl+O`. Save writes straight to the layout you have open; **Save as** (`Ctrl+Shift+S`) makes a new file |
+| Start with Windows | Right-click the tray icon. Canvas LED then starts in the tray at sign-in |
 
-The layout also saves itself to `canvas-led.cfg` next to the exe.
+What is on screen also saves itself to `canvas-led.cfg` next to the exe, along with which layout file is open. That is what comes back when you reopen the app or restart the PC. Opening the exe again while it is in the tray shows the running one.
 
 **RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
 

@@ -22,6 +22,7 @@ jobs:
       - name: Smoke test against the mock OpenRGB server
         run: |
           Set-Content cabinet.dll 'planted'   # must never be loaded from the exe's folder, here or in the elevated --install step
+          "effect`t0`nbright`t1`nc1`tff8800`nrainbow`t0" | Set-Content canvas-led.cfg   # the last-used state, which must be what the LEDs start with
           $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '15' -NoNewWindow -PassThru -RedirectStandardOutput mock.log
           $null = $mock.Handle   # keeps ExitCode readable after exit
           $app = Start-Process ./canvas-led.exe -PassThru
@@ -29,6 +30,7 @@ jobs:
           $died = $app.HasExited; Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
           Get-Content mock.log
           if ($died) { throw "canvas-led.exe exited early: $($app.ExitCode)" }
+          if (-not (Select-String 'led0=#ff8800' mock.log)) { throw 'canvas-led.cfg was not restored at startup' }
           exit $mock.ExitCode
       - name: Unpack the bundle and start its OpenRGB (the runner is admin, like the UAC-elevated path)
         run: |
