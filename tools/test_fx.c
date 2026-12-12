@@ -260,10 +260,21 @@ int main(void) {
   G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET && GetTickCount() - G.last_try < 1000);
   relink(ls, &sa, &c); srv_send(c, "ORGB", 160, (16u << 20) + 1, 16, 0); assert(waiting(16) == 16);   // so does a size over 16 MB
   G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET);
-  relink(ls, &sa, &c);
+  Net had = G.net; G.net = (Net){.s = INVALID_SOCKET};   // connected before OpenRGB found a device: the packet that reports one still reconnects
+  relink(ls, &sa, &c); G.last.QuadPart += 1000; tick_leds(); assert(G.net.s != INVALID_SOCKET);
+  srv_send(c, "ORGB", 100, 0, 16, 0); assert(waiting(16) == 16);
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET && GetTickCount() - G.last_try >= 3000);
+  G.net = had; relink(ls, &sa, &c);
   to = 50; setsockopt(G.net.s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, 4);   // a server that stops reading: the connection is closed, the app goes on
   for (i = 0; i < 1000000 && G.net.s != INVALID_SOCKET; i++) { G.last.QuadPart += 2000000; tick_leds(); }
-  assert(G.net.s == INVALID_SOCKET); closesocket(c); closesocket(ls);
+  assert(G.net.s == INVALID_SOCKET);
+  for (int told = 0; told < 2; told++) {   // a device found while the list is being read: the answer still arrives, and the list is read again right after
+    relink(ls, &sa, &c); Net *n = calloc(1, sizeof *n); uint32_t len = 0; uint8_t *b; assert(n);
+    srv_send(c, "ORGB", 160, 8, 16, 8); if (told) srv_send(c, "ORGB", 100, 0, 16, 0);
+    srv_send(c, "ORGB", 40, 4, 16, 4); b = recv_pkt(G.net.s, 40, &len, &n->again); assert(b && len == 4 && n->again == told && !waiting(0)); free(b);
+    n->s = G.net.s; wndproc(NULL, WM_NET, 0, (LPARAM)n); assert((G.net.s == INVALID_SOCKET) == told && (!told || GetTickCount() - G.last_try >= 3000)); net_close();
+  }
+  closesocket(c); closesocket(ls);
   {  // what a controller may claim: 3 zones of 30000 give no items (the result only), 1025 resizable empty zones give none, 2 zones of 30 are taken
     Net t = {0}; t.ctrls = calloc(2, sizeof(Ctrl)); assert(t.ctrls);
     uint32_t cnts[3][3] = {{30000, 30000, 30000}, {0}, {30, 30, 0}}; int nz[3] = {3, 1025, 2};

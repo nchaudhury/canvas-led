@@ -4,7 +4,9 @@ Serves a keyboard, a mouse, an ARGB controller, a motherboard and RAM, and asser
 packet the client sends is well formed and that RAM gets at most 33 fps. 3 s and 6 s after the first
 connection starts getting frames it sends an unrelated packet (id 160, must be ignored) and then a device
 list change (id 100, must make the client reconnect once); a run of 8 s or more checks that.
-Usage: python tools/mock_openrgb.py [seconds] [fps the keyboard must get at least]
+With "scan" it starts like an OpenRGB that has not found its devices yet: the first connection is told there
+are none and gets the id 100 after 1 s; the next ones see them all.
+Usage: python tools/mock_openrgb.py [seconds] [fps the keyboard must get at least] [scan]
 Exits non-zero if any check fails; prints per-controller frame rates.
 """
 import socket, struct, sys, time
@@ -74,6 +76,7 @@ def pkt(dev, pid, data=b""): return b"ORGB" + struct.pack("<III", dev, pid, len(
 def main():
     secs = float(sys.argv[1]) if len(sys.argv) > 1 else 1e9
     kb_min = float(sys.argv[2]) if len(sys.argv) > 2 else 0
+    scan = sys.argv[3:] == ["scan"]
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", 6742)); srv.listen(1); srv.settimeout(0.5)
     end, frames, errors, events, extras = time.time() + secs, {}, [], [], []
@@ -82,8 +85,10 @@ def main():
         try: c, _ = srv.accept()
         except socket.timeout: continue
         c.settimeout(0.5); proto = 0; events.append("connect"); conn = {}
+        scanning, since = scan and events.count("connect") == 1, time.time()
         try:
             while time.time() < end:
+                if scanning and not extras and time.time() - since > 1: extras.append(100); c.sendall(pkt(0, 100))
                 if conn and events.count("connect") == 1:   # only on the first connection, once each
                     t = time.time() - min(f[1] for f in conn.values())
                     if t > 3 and len(extras) == 0: extras.append(160); c.sendall(pkt(0, 160, b"\0" * 2000))
@@ -95,7 +100,7 @@ def main():
                 d = recv_all(c, size) if size else b""
                 if pid == 40: proto = min(4, struct.unpack("<I", d)[0]); c.sendall(pkt(0, 40, struct.pack("<I", 4)))
                 elif pid == 50: assert d.endswith(b"\0"); events.append("name=" + d[:-1].decode())
-                elif pid == 0: c.sendall(pkt(0, 0, struct.pack("<I", len(CTRLS))))
+                elif pid == 0: c.sendall(pkt(0, 0, struct.pack("<I", 0 if scanning else len(CTRLS))))
                 elif pid == 1: assert struct.unpack("<I", d)[0] == proto; c.sendall(pkt(dev, 1, blob(CTRLS[dev], proto)))
                 elif pid == 1100: events.append(f"custom{dev}")
                 elif pid == 1101:

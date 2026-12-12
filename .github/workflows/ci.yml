@@ -63,6 +63,14 @@ jobs:
           }
           $p = Start-Process ./canvas-led-lite.exe --install -Wait -PassThru
           if ($p.ExitCode -ne 2) { throw "the lean exe has nothing to install and should say so with 2, not $($p.ExitCode)" }
+      - name: Devices that OpenRGB finds after the app has connected get their colors too
+        run: |
+          $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '8', '0', 'scan' -NoNewWindow -PassThru
+          $null = $mock.Handle
+          $app = Start-Process ./canvas-led-lite.exe --tray -PassThru
+          $mock.WaitForExit()
+          Stop-Process -Id $app.Id -ErrorAction SilentlyContinue; $app.WaitForExit()
+          exit $mock.ExitCode
       - name: Unpack the bundle and start its OpenRGB (the runner is admin, like the UAC-elevated path)
         run: |
           $p = Start-Process ./canvas-led.exe --install -PassThru; $null = $p.Handle; $p.WaitForExit()   # not -Wait: that would also wait for a PawnIO setup that hangs, which --install gives up on

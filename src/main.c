@@ -88,6 +88,7 @@ typedef struct {
   SOCKET s; int nctrl, nitems; Ctrl *ctrls; Item *items;
   uint8_t *frame, *prev; uint32_t frame_len;
   uint32_t skip, proto;   // skip: bytes of an unwanted packet still to drop; proto: what the server offered, before our cap
+  int again;   // the device list changed while it was being read
 } Net;
 
 typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; uint32_t own; } Pose;   // an item's placement, by key
@@ -465,7 +466,7 @@ static int recv_all(SOCKET s, void *b, uint32_t n) {
   for (char *p = b; n > 0;) { int k = recv(s, p, (int)n, 0); if (k <= 0) return 0; p += k; n -= k; }
   return 1;
 }
-static uint8_t *recv_pkt(SOCKET s, uint32_t want, uint32_t *len) {  // skips unrelated packets
+static uint8_t *recv_pkt(SOCKET s, uint32_t want, uint32_t *len, int *again) {  // skips unrelated packets; again: set when one says the device list changed
   for (;;) {
     uint8_t h[16]; uint32_t id, n;
     if (!recv_all(s, h, 16) || memcmp(h, "ORGB", 4)) return NULL;
@@ -474,6 +475,7 @@ static uint8_t *recv_pkt(SOCKET s, uint32_t want, uint32_t *len) {  // skips unr
     uint8_t *b = malloc(n + 1);
     if (!b || (n && !recv_all(s, b, n))) { free(b); return NULL; }
     if (id == want) { *len = n; return b; }
+    if (id == 100) *again = 1;
     free(b);
   }
 }
@@ -608,17 +610,17 @@ static DWORD WINAPI net_thread(LPVOID hwnd) {
   setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char *)&one, 4);
   if (!n || s == INVALID_SOCKET || connect(s, (struct sockaddr *)&a, sizeof a)) goto fail;
   send_pkt(s, 0, 40, &proto, 4);
-  if ((b = recv_pkt(s, 40, &len)) && len >= 4) { uint32_t sv; memcpy(&sv, b, 4); n->proto = sv; if (sv < proto) proto = sv; } else proto = 0;
+  if ((b = recv_pkt(s, 40, &len, &n->again)) && len >= 4) { uint32_t sv; memcpy(&sv, b, 4); n->proto = sv; if (sv < proto) proto = sv; } else proto = 0;
   free(b);
   send_pkt(s, 0, 50, "Canvas LED", 11);
   send_pkt(s, 0, 0, NULL, 0);
-  if (!(b = recv_pkt(s, 0, &len)) || len < 4) { free(b); goto fail; }
+  if (!(b = recv_pkt(s, 0, &len, &n->again)) || len < 4) { free(b); goto fail; }
   memcpy(&cnt, b, 4); free(b);
   if (cnt > 256) goto fail;
   n->nctrl = (int)cnt; n->ctrls = calloc(cnt + 1, sizeof(Ctrl));
   if (!n->ctrls) goto fail;
   for (uint32_t i = 0; i < cnt; i++) {
-    if (!send_pkt(s, i, 1, &proto, proto ? 4 : 0) || !(b = recv_pkt(s, 1, &len))) goto fail;
+    if (!send_pkt(s, i, 1, &proto, proto ? 4 : 0) || !(b = recv_pkt(s, 1, &len, &n->again))) goto fail;
     n->ctrls[i].n = parse_ctrl(n, s, (int)i, b, len, proto); free(b);
   }
   // Prebuild one buffer holding an UPDATELEDS packet per controller: each frame sends the ones it needs from it.
@@ -861,7 +863,7 @@ static void tick_leds(void) {
       if (p) { p[4 * i] = c >> 16; p[4 * i + 1] = c >> 8 & 255; p[4 * i + 2] = c & 255; p[4 * i + 3] = 0; }
     }
   }
-  if (n->s == INVALID_SOCKET || !n->frame_len) return;
+  if (n->s == INVALID_SOCKET) return;   // with no controllers too: OpenRGB answers before its device scan, then reports what it finds
   u_long avail = 0;
   if (!ioctlsocket(n->s, FIONREAD, &avail) && avail) { net_events(n, avail); if (n->s == INVALID_SOCKET) return; }
   double ms = G.last.QuadPart * 1000.0 / G.qpf.QuadPart; int all = ms - G.last_send > 1000;
@@ -1660,7 +1662,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
   case WM_NET:
     G.connecting = 0; G.full = 1;
-    if (lp) { Net *n = (Net *)lp; G.nctrl_seen = n->nctrl; adopt(n); G.last_send = 0; }
+    if (lp) { Net *n = (Net *)lp; G.nctrl_seen = n->nctrl; adopt(n); G.last_send = 0; if (G.net.again && G.net.s != INVALID_SOCKET) reconnect_now(); }   // closed: adopt resized a strip and reads it again itself, a little later
     else { G.last_try = GetTickCount(); if ((int)(G.last_try - G.launch_at) >= 0) launch_openrgb(); }
     return 0;
   case WM_LBUTTONDOWN: {
