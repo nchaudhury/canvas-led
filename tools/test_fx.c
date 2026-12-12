@@ -12,6 +12,8 @@ static uint32_t at(int e, float a, float t) {
   return fx(e, 0.5f + l * c / CW, 0.5f - l * s / CH, t);
 }
 
+static int click_at(int x, int y) { return hit(x, y); }   // main has a variable of that name
+
 int main(void) {
   fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
   // the defaults look like version 0.4: Sweep goes left-right and back, Wave runs right on its old slant
@@ -101,5 +103,32 @@ int main(void) {
   i0->hidden = 1; float hx = i0->x; hide_sel(); assert(i0->hidden && i1->hidden && !i2->hidden);      // some hidden: hide the rest
   move_sel(5, 5); assert(i0->x == hx); hide_sel(); assert(!i0->hidden && !i1->hidden);                 // then show them all
   select_toggle(1); assert(nsel() == 1 && G.sel == 0); select_toggle(0); assert(!nsel() && G.sel == -1);
+  // properties: X, Y, W, H set the box around the selection, inside the canvas, and leave the other devices alone
+  i0->rot = i1->rot = 0; i0->sx = i0->sy = i1->sx = i1->sy = 5; i0->x = i0->y = 10; i1->x = 30; i1->y = 10; select_only(0);
+  set_field(0, 50); set_field(1, 999); set_field(2, 20); set_field(3, 0);
+  assert(i0->x == 50 && i0->y == CH - 5 && fabsf(i0->sx - 10) < 0.001f && i0->sy > 0.199f && i1->x == 30 && i1->sx == 5);
+  // the panel: properties exist only with a selection, a folded card takes no clicks, and scrolling stops at the end
+  G.s = 1; G.W = 1264; G.H = 681; G.scroll = 99999; G.closed = 0; layout();
+  assert(G.scroll == G.total - rh(G.view) && G.scroll > 0 && G.dock.top == G.panel.bottom - rh(G.dock) && rh(G.dock) > 0);
+  select_only(-1); G.scroll = 0; layout(); assert(!rh(G.dock) && click_at(G.fxr[0].left + 5, G.fxr[0].top + 5) == 100 && click_at(G.sec[0].left + 20, G.sec[0].top + 10) == 800);
+  int tx = G.fxr[0].left + 5, ty = G.fxr[0].top + 5; G.closed = 1; layout(); assert(click_at(tx, ty) != 100 && G.sec[1].top < ty + 44);
+  G.net.items[2].hidden = 1; select_only(2); set_field(0, 5); layout(); assert(click_at(G.fld[0].left + 5, G.fld[0].top + 5) == 0 && click_at(G.visr.left + 5, G.visr.top + 5) == 403);   // hidden: no place to edit, but it can be shown again
+  // folded cards are remembered, but not by layout files
+  G.closed = 5; assert(save_cfg_to(f, 1)); G.closed = 0; load_cfg(f, 0); assert(!G.closed); load_cfg(f, 1); assert(G.closed == 5);
+  // snap to grid: dragging puts the selection's corner on the grid and keeps its arrangement, resizing puts the opposite corner there; off, it follows the mouse
+  G.closed = 0; G.fps = 60; i0 = &G.net.items[0]; i1 = i0 + 1; i0->rot = i1->rot = i0->hidden = i1->hidden = 0; i0->gw = i1->gw = 2; i0->gh = i1->gh = 1;
+  #define AT(u, v) MAKELPARAM(G.canvas.left + lroundf((u) * ppu), G.canvas.top + lroundf((v) * ppu))
+  for (int on = 0; on < 2; on++) {
+    i0->sx = i0->sy = i1->sx = i1->sy = 5; i0->x = 13; i0->y = 10; i1->x = 40; i1->y = 17; select_only(0); select_toggle(1); layout();
+    float ppu = rw(G.canvas) / CW; assert(click_at(G.snapr.left + 5, G.snapr.top + 5) == 703);
+    if (on) wndproc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(G.snapr.left + 5, G.snapr.top + 5));
+    assert(G.snap == on && nsel() == 2);
+    G.drag = 1; G.sel = 1; G.moved = 0; G.dox = G.doy = 0; wndproc(NULL, WM_MOUSEMOVE, 0, AT(74, 52));   // i1 to 74, 52: the box to 47, 45
+    assert(i0->x == (on ? 48 : 47) && i0->y == (on ? 46 : 45) && i1->x - i0->x == 27 && i1->y - i0->y == 7);
+    select_only(0); G.drag = 2; wndproc(NULL, WM_MOUSEMOVE, 0, AT(i0->x + 28.7f, i0->y + 0.5f));
+    assert(fabsf(2 * i0->sx - (on ? 28 : 28.7f)) < 0.3f && fabsf(i0->sy - (on ? 2 : 1)) < 0.3f);   // not flattened to nothing
+    G.drag = 0;
+  }
+  assert(save_cfg_to(f, 1)); G.snap = 0; load_cfg(f, 0); assert(!G.snap); load_cfg(f, 1); assert(G.snap);   // remembered, but not by layout files
   _wremove(f); puts("OK");
 }
