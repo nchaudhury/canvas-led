@@ -50,6 +50,7 @@ enum { SOLID, WAVE, SWEEP, BREATHE, CYCLE, COMET, RIPPLE, SPIN, TWINKLE, FIRE, N
 // Segoe Fluent Icons / Segoe MDL2 Assets code points (same in both)
 #define IC_SAVE   L"\xE74E"
 #define IC_SAVEAS L"\xE792"
+#define IC_CHECK  L"\xE73E"
 #define IC_OPEN   L"\xE838"
 #define IC_ROTATE L"\xE7AD"
 #define IC_HIDE   L"\xED1A"
@@ -121,6 +122,7 @@ static struct {
   Snap undo[NUNDO]; int nundo;
   Shape *shapes; int nshapes;
   wchar_t file[MAX_PATH]; int edited;   // the layout file Save writes to ("" = none yet), and whether it is behind what is on screen
+  DWORD saved_at;                       // tick of the last Save, while its button still says so (0 = it does not)
   DWORD launch_at;                      // tick from which OpenRGB may be started
   int dirty; DWORD dirty_at; char sel_key[256]; volatile LONG frame_pending;
 } G;
@@ -1104,7 +1106,7 @@ static void paint_all(void) {
     swprintf(st, 300, L"%.*ls \x00b7 %ls \x00b7 %ls", mini(dot ? (int)(dot - nm) : 99, 99), nm, G.edited ? L"edited" : L"saved", b);
   } else wcscpy(st, b);
   txt(G.f_ui, C_DIM, G.top.left + S(18), G.top.top, G.loadbtn.left - G.top.left - S(26), rh(G.top), st, DT_END_ELLIPSIS);
-  button(G.loadbtn, 701, IC_OPEN, L"Load"); button(G.savebtn, 700, IC_SAVE, L"Save");
+  button(G.loadbtn, 701, IC_OPEN, L"Load"); button(G.savebtn, 700, G.saved_at ? IC_CHECK : IC_SAVE, G.saved_at ? L"Saved" : L"Save");
   if (G.file[0]) button(G.asbtn, 702, IC_SAVEAS, L"Save as");
   paint_panel();
   paint_canvas();
@@ -1210,7 +1212,7 @@ static void layout_file(int op) {
   if (op != LOAD) {
     o.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
     if ((op == SAVE_AS || !G.file[0]) && !GetSaveFileNameW(&o)) return;
-    if (save_cfg_to(f, 0)) opened(f); else MessageBoxW(G.hwnd, L"Could not save the layout there.", L"Canvas LED", MB_ICONWARNING);
+    if (save_cfg_to(f, 0)) { opened(f); G.saved_at = GetTickCount() | 1; } else MessageBoxW(G.hwnd, L"Could not save the layout there.", L"Canvas LED", MB_ICONWARNING);
     return;
   }
   f[0] = 0; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
@@ -1347,6 +1349,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (th) CloseHandle(th); else G.connecting = 0;
     }
     if (G.dirty && GetTickCount() - G.dirty_at > 800) save_cfg();
+    if (G.saved_at && (int)(GetTickCount() - G.saved_at) > 2000) { G.saved_at = 0; G.full = 1; }
     if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {   // hidden in the tray: keep the LEDs running, skip repaints
       if (G.full) InvalidateRect(hwnd, NULL, FALSE);
       else if ((cur()->speed && (G.effect || cur()->rainbow)) || G.blink || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
