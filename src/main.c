@@ -885,17 +885,17 @@ static void four(RECT *r, int x, int w, int y, int h) {   // four equal boxes si
 }
 static int panel_w(int w) { return clampi(w, S(312), G.W - S(548)); }   // from what its rows need to what the canvas can spare: the smallest window has room for the narrowest only
 static void layout(void) {
-  int W = G.W, H = G.H, m = S(20), head = S(46), foot = S(32);
+  int W = G.W, H = G.H, m = S(20), head = S(46), foot = S(54);
   SetRect(&G.panel, W - S(16) - panel_w(S(G.side)), S(4), W - S(16), H - S(12));
   SetRect(&G.grip, G.panel.left - S(12), G.panel.top, G.panel.left, G.panel.bottom);
-  // left side, as one block from the top: status row, canvas, hint
+  // left side, as one block from the top: status row, canvas, bar with the hints and the snap switch
   int aw = maxi(G.panel.left - 2 * m, 16), ah = maxi(H - S(16) - head - foot, 10), cw = aw, ch = (int)(aw * CH / CW);
   if (ch > ah) { ch = ah; cw = (int)(ah * CW / CH); }
   int cx = m + (aw - cw) / 2, cy = S(4) + head;
   SetRect(&G.canvas, cx, cy, cx + cw, cy + ch);
   SetRect(&G.top, cx, S(4), cx + cw, cy - S(10));
   SetRect(&G.info, cx, G.canvas.bottom + S(10), cx + cw, G.canvas.bottom + foot);
-  SetRect(&G.snapr, G.info.right - S(136), G.info.top, G.info.right, G.info.bottom); G.info.right = G.snapr.left - S(16);
+  SetRect(&G.snapr, G.info.right - S(150), G.info.top, G.info.right - S(16), G.info.bottom);
   SetRect(&G.asbtn, G.top.right - (G.file[0] ? S(104) : 0), G.top.top, G.top.right, G.top.bottom);   // Save as: only once Save has a file of its own
   int sr = G.file[0] ? G.asbtn.left - S(8) : G.top.right;
   SetRect(&G.savebtn, sr - S(80), G.top.top, sr, G.top.bottom);
@@ -1256,6 +1256,22 @@ static void paint_props(void) {   // the selected device's properties; with seve
   }
   toggle(G.visr, vis, 1, 403, L"Visible");
 }
+static void paint_bar(void) {   // under the canvas: what the mouse and keys do right now, and the snap switch
+  static const wchar_t *IDLE[] = {L"Click", L"Edit", L"Drag", L"Move", L"Ctrl+Click", L"Multi-select", L"Ctrl+Z", L"Undo", NULL},
+                       *ONE[] = {L"Scroll", L"Resize", L"R", L"Rotate", L"H", L"Hide", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", NULL},
+                       *MANY[] = {L"Scroll", L"Resize", L"H", L"Hide", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", NULL};
+  int ns = nsel(), x = G.info.left + S(12), end = G.snapr.left - S(16), h = S(22), y = (G.info.top + G.info.bottom - h) / 2;
+  card(G.info, 18);
+  if (G.net.nitems) for (const wchar_t **k = ns > 1 ? MANY : ns ? ONE : IDLE; *k; k += 2) {
+    int kw = text_w(G.f_small, k[0]) + S(14), lw = text_w(G.f_small, k[1]);
+    if (x + kw + S(7) + lw > end - S(12)) break;   // no room: the hint goes as a whole, never cut off
+    rrect(x, y, kw, h, S(6), C_RAISE); rshape(x, y, kw, h, S(6), S(1), 0xffffff, 28);
+    txt(G.f_small, C_TEXT, x, y, kw, h, k[0], DT_CENTER); x += kw + S(7);
+    txt(G.f_small, C_DIM, x, y, lw, h, k[1], DT_NOCLIP); x += lw + S(16);
+  }
+  fill(end, y, 1, h, C_LINE);
+  toggle(G.snapr, G.snap, 1, 703, L"Snap to grid");
+}
 static void paint_all(void) {
   for (int k = 0; k < G.net.nitems; k++) if (!G.net.items[k].lm) label_mask(&G.net.items[k]);
   layout(); place_labels();
@@ -1274,8 +1290,7 @@ static void paint_all(void) {
   paint_panel();
   paint_canvas();
   if (nsel()) paint_props();
-  if (G.net.nitems) txtr(G.f_small, C_DIM, G.info, L"Click a device to edit it \x00b7 Drag to move \x00b7 Ctrl+click or drag a box to select several \x00b7 Scroll to resize \x00b7 R to rotate \x00b7 H to hide \x00b7 Ctrl+Z to undo", DT_END_ELLIPSIS);
-  toggle(G.snapr, G.snap, 1, 703, L"Snap to grid");
+  paint_bar();
   rrect(G.grip.left + S(4), (G.grip.top + G.grip.bottom) / 2 - S(20), S(4), S(40), S(2), G.hover == 704 || G.drag == 4 ? C_DIM : C_LINE);
   if (G.pick) paint_picker();   // last: it sits over the panel
 }
