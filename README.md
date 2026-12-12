@@ -2,7 +2,7 @@
 
 A small, fast RGB lighting app for Windows. You place your LED strips, fans and devices on a canvas, pick an effect, and every LED takes the color under it. 
 
-- **One exe, nothing to install.** Plain C, Win32 and GDI, with no runtime, framework or installer. The app itself is ~170 KB. The release exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
+- **One exe, nothing to install.** Plain C, Win32 and GDI, with no framework or installer, on the C runtime that is part of Windows 10 and 11. The app itself is ~110 KB. The standalone exe (~15 MB) also carries a trimmed OpenRGB and the PawnIO driver setup ([details](#standalone-exe)).
 - **Light on resources.**
   - Visible: about 8% of one core at 60 fps with a full layout.
   - Minimized: about 0% (only LED output keeps running).
@@ -24,7 +24,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 
 ## Use
 1. Or by hand: install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. If nothing is listening, Canvas LED starts the OpenRGB service when one is installed and stopped, waits while it is starting, and otherwise starts `OpenRGB.exe --server` itself.
-2. Download `canvas-led.exe` from [Releases](https://github.com/nchaudhury/canvas-led/releases) (`latest` is rebuilt on every push to main; each release ships a `SHA256SUMS.txt`, and `gh attestation verify canvas-led.exe --repo nchaudhury/canvas-led` proves the exe was built here from this source) or [build it](#build), then run it. Each OpenRGB zone appears as an item on the canvas.
+2. From [Releases](https://github.com/nchaudhury/canvas-led/releases), download `canvas-led-lite.exe` (~110 KB) if you have OpenRGB, or `canvas-led.exe` (~15 MB) if you do not: it brings its own. Or [build it](#build). Then run it (`latest` is rebuilt on every push to main; each release ships a `SHA256SUMS.txt`, and `gh attestation verify canvas-led.exe --repo nchaudhury/canvas-led` proves the exe was built here from this source). Each OpenRGB zone appears as an item on the canvas.
 3. Controls:
 
 | Action | How |
@@ -57,7 +57,7 @@ What is on screen also saves itself to `canvas-led.cfg` next to the exe, along w
 
 **RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
 
-To start OpenRGB as admin with Windows and without a UAC prompt, run the release exe with no OpenRGB installed: its first run adds an OpenRGB service (one UAC prompt). Or install the [OpenRGB MSI](https://openrgb.org), which adds one too. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With an OpenRGB in `Program Files\OpenRGB` but no service, Canvas LED launches it elevated itself, which costs one UAC prompt each time. It never starts a second copy.
+To start OpenRGB as admin with Windows and without a UAC prompt, run the standalone exe with no OpenRGB installed: its first run adds an OpenRGB service (one UAC prompt). Or install the [OpenRGB MSI](https://openrgb.org), which adds one too. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With an OpenRGB in `Program Files\OpenRGB` but no service, Canvas LED launches it elevated itself, which costs one UAC prompt each time. It never starts a second copy.
 
 ## Effects
 | Effect | Its own controls |
@@ -84,8 +84,8 @@ python tools/import_signalrgb.py
 ## Build
 ```
 winget install zig.zig
-./build.ps1           # lean ~170 KB exe; uses an OpenRGB you installed
-./build.ps1 -Bundle   # standalone ~15 MB exe, as released
+./build.ps1           # lean ~110 KB exe, released as canvas-led-lite.exe; uses an OpenRGB you installed
+./build.ps1 -Bundle   # standalone ~15 MB exe, released as canvas-led.exe
 ```
 
 ### Standalone exe
@@ -96,6 +96,8 @@ winget install zig.zig
 python tools/mock_openrgb.py 15     # fake OpenRGB server; asserts every packet the app sends
 zig cc -target x86_64-windows-gnu tools/test_fx.c -o build/test_fx.exe -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
 build/test_fx.exe                   # effects, presets and how layout files store them (create build/ first)
+./build.ps1 -Test; build/test_crt.exe   # the same tests, on the C runtime the exe has
+python tools/check_exe.py canvas-led.exe   # every DLL it imports is one Windows only takes from System32
 ```
 
 ## How it works

@@ -13,6 +13,16 @@ static uint32_t at(int e, float a, float t) {
   return fx(e, 0.5f + l * c / CW, 0.5f - l * s / CH, t);
 }
 
+#ifdef OWN_CRT   // build.ps1 -Test: linked against src/crt.c like the app. This is what only the tests need on top of it.
+int printf(const char *f, ...) { va_list a; va_start(a, f); int r = __stdio_common_vfprintf(0, stdout, f, NULL, a); va_end(a); return r; }
+int sprintf(char *b, const char *f, ...) { va_list a; va_start(a, f); int r = __stdio_common_vsprintf(0, b, (size_t)-1, f, NULL, a); va_end(a); return r; }
+void _assert(const char *what, const char *file, unsigned line) { printf("%s:%u: failed: %s\n", file, line, what); fflush(NULL); ExitProcess(3); }
+void __main(void) {}   // where the static runtime would run constructors
+int main(void);
+void test_start(void) { int r = main(); fflush(NULL); ExitProcess(r); }
+#endif
+static DWORD WINAPI deep(LPVOID p) { volatile char b[300000]; b[(size_t)p] = 42; return b[(size_t)p]; }   // far below what Windows has committed of the stack
+
 static int click_at(int x, int y) { return hit(x, y); }   // main has a variable of that name
 
 // Runs one frame at this time on the app's clock and reads what it sent at the other end, up to a marker sent after it.
@@ -105,6 +115,16 @@ int main(void) {
   assert(save_cfg_to(f, 0)); G.nsaved = 0; load_cfg(f, 0);
   assert(G.nsaved == 2 && G.saved[find_saved("dev|loc|0")].own == 0xffffff && G.saved[find_saved("dev|loc|1")].own == (OWN | 0x102030));
   assert(undo_step() && G.net.items[1].own == 0xffffff);
+  // a shape with a name that is not ASCII and a place with decimals survive a layout file
+  uint16_t xy[] = {0, 0, 2, 1}; G.net.items[0].x = 12.34f; G.shapes = calloc(1, sizeof(Shape)); G.nshapes = 1;
+  *G.shapes = (Shape){.key = "dev|loc|0", .name = L"L\xfc" L"fter 1", .w = 3, .h = 2, .n = 2, .xy = xy};
+  assert(save_cfg_to(f, 0)); G.nsaved = G.nshapes = 0; load_cfg(f, 0);
+  assert(G.saved[find_saved("dev|loc|0")].x == 12.34f && G.nshapes == 1 && !wcscmp(G.shapes[0].name, L"L\xfc" L"fter 1") && !strcmp(G.shapes[0].key, "dev|loc|0"));
+  assert(G.shapes[0].w == 3 && G.shapes[0].h == 2 && G.shapes[0].n == 2 && !memcmp(G.shapes[0].xy, xy, sizeof xy)); G.nshapes = 0;
+  // the C runtime functions src/crt.c stands in for: text that does not fit is cut off and ended
+  wchar_t w[32]; char nc[4]; assert(swprintf(w, 32, L"%.*ls %g %g", 3, L"Device", 12.5, 7.0) == 10 && !wcscmp(w, L"Dev 12.5 7"));
+  assert(swprintf(w, 4, L"%ls", L"Device") < 0 && !wcscmp(w, L"Dev") && snprintf(nc, 4, "%s", G.saved[0].key) == 9 && !strcmp(nc, "dev") && hypotf(3, 4) == 5);
+  DWORD code = 0; HANDLE th = CreateThread(NULL, 0, deep, NULL, 0, NULL); assert(th && !WaitForSingleObject(th, 5000) && GetExitCodeThread(th, &code) && code == 42);
   // several selected devices: they move, scale and hide as one and keep their arrangement; the others stay put
   push_item(&G.net.items, &G.net.nitems); Item *i0 = &G.net.items[0], *i1 = i0 + 1, *i2 = i0 + 2;
   for (int k = 0; k < 3; k++) { i0[k].gw = k == 1 ? 4 : 2; i0[k].gh = 1; i0[k].sx = i0[k].sy = 5; i0[k].x = 100 + 40 * k; i0[k].y = 50; }
@@ -214,5 +234,5 @@ int main(void) {
   to = 50; setsockopt(G.net.s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, 4);   // a server that stops reading: the connection is closed, the app goes on
   for (i = 0; i < 1000000 && G.net.s != INVALID_SOCKET; i++) { G.last.QuadPart += 2000000; tick_leds(); }
   assert(G.net.s == INVALID_SOCKET); closesocket(c); closesocket(ls);
-  _wremove(f); puts("OK");
+  DeleteFileW(f); puts("OK");
 }

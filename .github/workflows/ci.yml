@@ -15,18 +15,31 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - name: Build (standalone, with the trimmed OpenRGB and PawnIO inside)
-        run: ./build.ps1 -Bundle
+      - name: Build (lean, then standalone with the trimmed OpenRGB and PawnIO inside)
+        run: |
+          ./build.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Move-Item canvas-led.exe canvas-led-lite.exe
+          ./build.ps1 -Bundle
+      - name: Check that Windows takes every imported DLL from System32, and the lean exe's size
+        run: |
+          python tools/check_exe.py canvas-led-lite.exe 120
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/check_exe.py canvas-led.exe
       - name: Test the effects and presets
         run: |
           zig cc -std=gnu17 -target x86_64-windows-gnu tools/test_fx.c -o build/test_fx.exe -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/test_fx.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build.ps1 -Test   # again, on the C runtime the exe has
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/test_crt.exe
       - name: Check Python tools compile
-        run: python -m py_compile tools/import_signalrgb.py tools/mock_openrgb.py
+        run: python -m py_compile tools/import_signalrgb.py tools/mock_openrgb.py tools/check_exe.py
       - name: Smoke test against the mock OpenRGB server
         run: |
-          Set-Content cabinet.dll 'planted'   # must never be loaded from the exe's folder, here or in the elevated --install step
+          Set-Content cabinet.dll, ucrtbase.dll 'planted'   # must never be loaded from the exe's folder, here or in the elevated --install step
           "effect`t0`nbright`t1`nc1`tff8800`nrainbow`t0" | Set-Content canvas-led.cfg   # the last-used state, which must be what the LEDs start with
           $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '15' -NoNewWindow -PassThru -RedirectStandardOutput mock.log
           $null = $mock.Handle   # keeps ExitCode readable after exit
@@ -40,12 +53,16 @@ jobs:
       - name: A moving effect at 60 fps reaches the keyboard in full and RAM at about 30 fps
         run: |
           "effect`t1`nfps`t60" | Set-Content canvas-led.cfg
-          $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '10', '40' -NoNewWindow -PassThru
-          $null = $mock.Handle
-          $app = Start-Process ./canvas-led.exe --tray -PassThru   # no window: painting it must not slow the frames on a runner
-          $mock.WaitForExit()
-          Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
-          exit $mock.ExitCode
+          foreach ($exe in './canvas-led-lite.exe', './canvas-led.exe') {
+            $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '10', '40' -NoNewWindow -PassThru
+            $null = $mock.Handle
+            $app = Start-Process $exe --tray -PassThru   # no window: painting it must not slow the frames on a runner
+            $mock.WaitForExit()
+            Stop-Process -Id $app.Id -ErrorAction SilentlyContinue; $app.WaitForExit()   # a second copy would only show the first
+            if ($mock.ExitCode) { exit $mock.ExitCode }
+          }
+          $p = Start-Process ./canvas-led-lite.exe --install -Wait -PassThru
+          if ($p.ExitCode -ne 2) { throw "the lean exe has nothing to install and should say so with 2, not $($p.ExitCode)" }
       - name: Unpack the bundle and start its OpenRGB (the runner is admin, like the UAC-elevated path)
         run: |
           $p = Start-Process ./canvas-led.exe --install -PassThru; $null = $p.Handle; $p.WaitForExit()   # not -Wait: that would also wait for a PawnIO setup that hangs, which --install gives up on
@@ -70,6 +87,7 @@ jobs:
           name: canvas-led
           path: |
             canvas-led.exe
+            canvas-led-lite.exe
             README.md
             LICENSE
             THIRD-PARTY.md
