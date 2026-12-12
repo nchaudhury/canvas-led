@@ -11,7 +11,7 @@ A small, fast RGB lighting app for Windows. You place your LED strips, fans and 
 - **Hardware via [OpenRGB](https://openrgb.org).** OpenRGB is open source and already supports Razer, Corsair, Gigabyte, ARGB controllers, RAM and more. Canvas LED talks to its SDK server on `127.0.0.1:6742`.
 
 ## Setup in one click
-Double-click **`setup.cmd`** and accept the one UAC prompt. It checks this PC and fixes only what is missing:
+Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and OpenRGB steps run as admin). It checks this PC and fixes only what is missing:
 
 - installs OpenRGB and the PawnIO driver (through winget),
 - closes SignalRGB, iCUE, Synapse and other RGB apps that fight over the same devices,
@@ -23,7 +23,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt. It checks this PC an
 
 ## Use
 1. Or by hand: install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. Canvas LED starts `OpenRGB.exe --server` itself if nothing is listening.
-2. Download `canvas-led.exe` from [Releases](https://github.com/nchaudhury/canvas-led/releases) (`latest` is rebuilt on every push to main; each release ships a `SHA256SUMS.txt`) or [build it](#build), then run it. Each OpenRGB zone appears as an item on the canvas.
+2. Download `canvas-led.exe` from [Releases](https://github.com/nchaudhury/canvas-led/releases) (`latest` is rebuilt on every push to main; each release ships a `SHA256SUMS.txt`, and `gh attestation verify canvas-led.exe --repo nchaudhury/canvas-led` proves the exe was built here from this source) or [build it](#build), then run it. Each OpenRGB zone appears as an item on the canvas.
 3. Controls:
 
 | Action | How |
@@ -47,7 +47,7 @@ To start OpenRGB as admin at login without a UAC prompt, register a scheduled ta
 ```powershell
 $u = "$env:USERDOMAIN\$env:USERNAME"
 Register-ScheduledTask -TaskName 'OpenRGB Server (Canvas LED)' `
-  -Action (New-ScheduledTaskAction -Execute 'C:\Program Files\OpenRGB\OpenRGB.exe' -Argument '--server --noautoconnect') `
+  -Action (New-ScheduledTaskAction -Execute 'C:\Program Files\OpenRGB\OpenRGB.exe' -Argument '--server --server-host 127.0.0.1 --noautoconnect') `
   -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) `
   -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) `
   -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)

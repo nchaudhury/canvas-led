@@ -1,20 +1,19 @@
 # One-click setup: probes this PC, installs or fixes what Canvas LED needs, then starts it.
 #   setup.cmd          probe and fix (one UAC prompt), then start Canvas LED
 #   setup.cmd -Probe   report only, change nothing; exit code 1 if anything needs fixing
-param([switch]$Probe)
+#   -Fix               internal: the half that needs admin. The importer and Canvas LED itself run without it.
+param([switch]$Probe, [switch]$Fix)
 $ErrorActionPreference = 'Stop'
 # the paths canvas-led.exe launches (launch_openrgb in src/main.c): your own OpenRGB, else the one a release exe unpacked
-function Find-OpenRGB { @("$env:ProgramFiles\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$env:ProgramFiles\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
+# GetFolderPath, not $env:ProgramFiles: anything running as you can set that variable, and this is started as admin
+$pf = [Environment]::GetFolderPath('ProgramFiles')
+function Find-OpenRGB { @("$pf\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$pf\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
 $openrgb = Find-OpenRGB
 $cfg = "$PSScriptRoot\canvas-led.cfg"
 # apps that fight OpenRGB over the same USB/SMBus devices
 $rivals = 'SignalRgb*', 'iCUE*', 'Razer Synapse*', 'RazerAppEngine', 'LightingService', 'MysticLight*', 'RGBFusion*'
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
-if (-not $Probe -and -not $admin) {
-  Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
-  exit
-}
 function Line($ok, $text) { Write-Host ('  ' + $(if ($ok) { 'ok   ' } else { 'fix  ' }) + $text) -ForegroundColor $(if ($ok) { 'Green' } else { 'Yellow' }) }
 function Done($code) { if (-not $Probe) { Read-Host "`nPress Enter to close" | Out-Null }; exit $code }
 function Listening { $c = New-Object Net.Sockets.TcpClient; try { $c.Connect('127.0.0.1', 6742); $true } catch { $false } finally { $c.Close() } }
@@ -39,33 +38,40 @@ if ($Probe) { exit [int][bool]$needed }
 
 # ---- fix
 trap { Write-Host "`n$_" -ForegroundColor Red; Done 1 }
-if (-not ($hasOpenRGB -and $hasPawnIO)) {
-  # a release canvas-led.exe carries a trimmed OpenRGB and the PawnIO setup: unpack those (exit 2 = a lean build without them)
-  Write-Host "`nUnpacking the bundled OpenRGB and PawnIO..."
-  $p = Start-Process "$PSScriptRoot\canvas-led.exe" --install -PassThru; $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode   # not -Wait: it would also wait for the OpenRGB this starts
-  if ($code -eq 2) {
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-      Write-Host "`nwinget is missing. Install 'App Installer' from the Microsoft Store, then run setup again." -ForegroundColor Red
-      Done 1
-    }
-    foreach ($p in @(@{ id = 'OpenRGB.OpenRGB'; ok = $hasOpenRGB }, @{ id = 'namazso.PawnIO'; ok = $hasPawnIO })) {
-      if ($p.ok) { continue }
-      Write-Host "`nInstalling $($p.id)..."
-      winget install --id $p.id -e --silent --accept-package-agreements --accept-source-agreements
-    }
-  } elseif ($code) { throw "canvas-led.exe --install failed (exit $code)" }
-}
-$openrgb = Find-OpenRGB
-if (-not $openrgb) { throw 'OpenRGB did not install' }
-if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
+if (-not $admin) {
+  Write-Host "`nAccept the UAC prompt to continue..."
+  $p = Start-Process "$([Environment]::SystemDirectory)\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Fix"
+  $null = $p.Handle; $p.WaitForExit(); if ($p.ExitCode) { throw 'Setup did not finish; see the administrator window.' }
+} else {
+  if (-not ($hasOpenRGB -and $hasPawnIO)) {
+    # a release canvas-led.exe carries a trimmed OpenRGB and the PawnIO setup: unpack those (exit 2 = a lean build without them)
+    Write-Host "`nUnpacking the bundled OpenRGB and PawnIO..."
+    $p = Start-Process "$PSScriptRoot\canvas-led.exe" --install -PassThru; $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode   # not -Wait: it would also wait for the OpenRGB this starts
+    if ($code -eq 2) {
+      if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Write-Host "`nwinget is missing. Install 'App Installer' from the Microsoft Store, then run setup again." -ForegroundColor Red
+        Done 1
+      }
+      foreach ($p in @(@{ id = 'OpenRGB.OpenRGB'; ok = $hasOpenRGB }, @{ id = 'namazso.PawnIO'; ok = $hasPawnIO })) {
+        if ($p.ok) { continue }
+        Write-Host "`nInstalling $($p.id)..."
+        winget install --id $p.id -e --silent --accept-package-agreements --accept-source-agreements
+      }
+    } elseif ($code) { throw "canvas-led.exe --install failed (exit $code)" }
+  }
+  $openrgb = Find-OpenRGB
+  if (-not $openrgb) { throw 'OpenRGB did not install' }
+  if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
 
-# restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
-Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep 1
-Write-Host "`nStarting OpenRGB as administrator..."
-Start-Process $openrgb '--server --noautoconnect' -WindowStyle Minimized
-$t = 0; while (-not (Listening) -and $t++ -lt 30) { Start-Sleep 1 }
-if (-not (Listening)) { throw 'OpenRGB SDK server did not start on port 6742' }
+  # restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
+  Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 1
+  Write-Host "`nStarting OpenRGB as administrator..."
+  Start-Process $openrgb '--server --server-host 127.0.0.1 --noautoconnect' -WindowStyle Minimized
+  $t = 0; while (-not (Listening) -and $t++ -lt 30) { Start-Sleep 1 }
+  if (-not (Listening)) { throw 'OpenRGB SDK server did not start on port 6742' }
+}
+if ($Fix) { exit 0 }
 
 if ($import -and $python) {
   Write-Host 'Importing your SignalRGB layout...'

@@ -103,7 +103,7 @@ static uint32_t *P; static int PW, PH;   // back buffer pixels (0x00RRGGBB, top-
 static int quitting;                     // set by the tray Exit item; otherwise closing the window only hides it
 
 static int S(float v) { return (int)(v * G.s + 0.5f); }
-static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
+static float clampf(float v, float a, float b) { return v > a ? v < b ? v : b : a; }   // NaN (a layout file can say "nan") becomes a
 static int mini(int a, int b) { return a < b ? a : b; }
 static int maxi(int a, int b) { return a > b ? a : b; }
 
@@ -234,7 +234,7 @@ static void load_cfg(const wchar_t *path) {
     } else if (!strcmp(v[0], "shape") && n == 6) {
       Shape *sh = realloc(G.shapes, (G.nshapes + 1) * sizeof(Shape)); if (!sh) break;
       G.shapes = sh; sh = &sh[G.nshapes]; memset(sh, 0, sizeof *sh);
-      snprintf(sh->key, sizeof sh->key, "%s", v[1]); MultiByteToWideChar(CP_UTF8, 0, v[2], -1, sh->name, 96);
+      snprintf(sh->key, sizeof sh->key, "%s", v[1]); MultiByteToWideChar(CP_UTF8, 0, v[2], -1, sh->name, 96); sh->name[95] = 0;   // a name that does not fit is left unterminated
       sh->w = mini(maxi(atoi(v[3]), 1), 4096); sh->h = mini(maxi(atoi(v[4]), 1), 4096);
       sh->xy = malloc(4 * 1024 + 4);
       for (char *p = v[5]; sh->xy && *p && sh->n < 1024;) {
@@ -515,6 +515,8 @@ static int program_files(wchar_t *p) {  // p: MAX_PATH wide chars
   DWORD sz = MAX_PATH * sizeof(wchar_t);
   return !RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir", RRF_RT_REG_SZ, NULL, p, &sz);
 }
+// Loopback only: OpenRGB 0.9 listens on every network interface by default, and the server runs elevated with no authentication.
+#define SERVER_ARGS L"--server --server-host 127.0.0.1 --noautoconnect"
 static void launch_openrgb(void) {  // once per session: start an installed OpenRGB as a headless SDK server
   if (G.launched) return;
   G.launched = 1;
@@ -522,7 +524,7 @@ static void launch_openrgb(void) {  // once per session: start an installed Open
   if (!program_files(exe)) return;
   wcscat(exe, L"\\OpenRGB\\OpenRGB.exe");
   // elevated: RAM and other SMBus devices are only visible to an admin OpenRGB (one UAC prompt)
-  if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) { ShellExecuteW(G.hwnd, L"runas", exe, L"--server --noautoconnect", NULL, SW_SHOWMINNOACTIVE); return; }
+  if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) { ShellExecuteW(G.hwnd, L"runas", exe, SERVER_ARGS, NULL, SW_SHOWMINNOACTIVE); return; }
 #ifdef BUNDLE  // no OpenRGB of the user's own: rerun ourselves elevated to unpack and start the bundled one (same one UAC prompt)
   if (GetModuleFileNameW(NULL, exe, MAX_PATH) < MAX_PATH) ShellExecuteW(G.hwnd, L"runas", exe, L"--install", NULL, SW_SHOWMINNOACTIVE);
 #endif
@@ -534,6 +536,11 @@ static void launch_openrgb(void) {  // once per session: start an installed Open
 // Runs elevated (canvas-led.exe --install): unpack the trimmed OpenRGB build.ps1 -Bundle embedded (resource 2) into
 // Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then start OpenRGB as the SDK server.
 static int install_bundle(void) {
+  // like dwmapi below: cabinet.dll is not a KnownDLL, and here a copy planted next to the exe would run as admin
+  HMODULE cab = LoadLibraryExW(L"cabinet.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!cab) return 1;
+  typeof(&CreateDecompressor) create = (void *)GetProcAddress(cab, "CreateDecompressor");
+  typeof(&Decompress) unpack = (void *)GetProcAddress(cab, "Decompress");
+  typeof(&CloseDecompressor) done = (void *)GetProcAddress(cab, "CloseDecompressor");
   wchar_t dir[MAX_PATH + 64], path[MAX_PATH + 200];
   if (!program_files(dir)) return 1;
   wcscat(dir, L"\\Canvas LED"); CreateDirectoryW(dir, NULL);
@@ -544,11 +551,11 @@ static int install_bundle(void) {
     void *src = r ? LockResource(LoadResource(NULL, r)) : NULL;
     DWORD srcn = r ? SizeofResource(NULL, r) : 0;
     DECOMPRESSOR_HANDLE h; SIZE_T n = 0;
-    if (!src || !CreateDecompressor(COMPRESS_ALGORITHM_LZMS, NULL, &h)) return 1;
-    Decompress(h, src, srcn, NULL, 0, &n);  // asks for the unpacked size
+    if (!src || !create || !unpack || !done || !create(COMPRESS_ALGORITHM_LZMS, NULL, &h)) return 1;
+    unpack(h, src, srcn, NULL, 0, &n);  // asks for the unpacked size
     uint8_t *buf = n ? malloc(n) : NULL;
-    int ok = buf && Decompress(h, src, srcn, buf, n, &n);
-    CloseDecompressor(h);
+    int ok = buf && unpack(h, src, srcn, buf, n, &n);
+    done(h);
     for (uint8_t *p = buf, *end = buf + n; ok && p < end;) {  // per file: u16 name length, UTF-16 name, u32 size, bytes
       uint16_t nl; uint32_t sz; DWORD wr = 0;
       if (end - p < 2 || (memcpy(&nl, p, 2), nl > 64) || end - p < 6 + 2 * nl) { ok = 0; break; }
@@ -558,7 +565,7 @@ static int install_bundle(void) {
       if ((size_t)(end - p) < sz) { ok = 0; break; }
       HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
       ok = f != INVALID_HANDLE_VALUE && WriteFile(f, p, sz, &wr, NULL) && wr == sz;
-      if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+      if (f != INVALID_HANDLE_VALUE) { CloseHandle(f); if (!ok) DeleteFileW(path); }   // a cut-off OpenRGB.exe must not pass for a finished unpack
       p += sz;
     }
     free(buf);
@@ -572,7 +579,7 @@ static int install_bundle(void) {
     if (ShellExecuteExW(&se) && se.hProcess) { WaitForSingleObject(se.hProcess, 120000); CloseHandle(se.hProcess); }
   }
   wcscpy(path, dir); wcscat(path, L"\\OpenRGB.exe");
-  return (INT_PTR)ShellExecuteW(NULL, L"open", path, L"--server --noautoconnect", dir, SW_SHOWMINNOACTIVE) <= 32;
+  return (INT_PTR)ShellExecuteW(NULL, L"open", path, SERVER_ARGS, dir, SW_SHOWMINNOACTIVE) <= 32;
 }
 #endif
 
@@ -1286,6 +1293,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
   (void)hp;
+  SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);   // DLLs loaded from here on never come from the exe's folder (often Downloads)
   if (!strcmp(cmd, "--install")) {
 #ifdef BUNDLE
     return install_bundle();

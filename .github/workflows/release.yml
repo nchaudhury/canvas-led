@@ -14,7 +14,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # create the release; nothing else gets write access
+      contents: write       # create the release; nothing else gets write access
+      id-token: write       # sign the build provenance
+      attestations: write
     steps:
       - name: Name the release
         run: echo "TAG=$([ "$GITHUB_REF_TYPE" = tag ] && echo "$GITHUB_REF_NAME" || echo latest)" >> "$GITHUB_ENV"
@@ -22,6 +24,9 @@ jobs:
         with:
           name: canvas-led
           path: canvas-led-${{ env.TAG }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: canvas-led-${{ env.TAG }}/canvas-led.exe
       - name: Bundle and publish
         env:
           GH_TOKEN: ${{ github.token }}
