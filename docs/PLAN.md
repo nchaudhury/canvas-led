@@ -27,6 +27,9 @@
 5. Each frame: one `1050 UPDATELEDS` packet per controller. All packets go out in a single `send()`, and only when the colors changed (plus a 1 s keepalive).
 6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. Any unsolicited packet from the server (`100 DEVICE_LIST_UPDATED`) triggers a re-enumeration.
 
+## The bundled OpenRGB
+The standalone exe installs its OpenRGB as a Windows service on first run (one admin prompt). The service starts with Windows, so later sign-ins need no prompt, and it keeps its settings in `Program Files`, where only admins can write.
+
 ## Model
 - The canvas is 320 x 200 units, the same as SignalRGB, so layouts import 1:1.
 - **Each OpenRGB zone is one canvas item**, so ARGB headers and motherboard zones move independently, as they do in SignalRGB. A zone can be split into **components** (fans, strips) that are chained on one ARGB channel. Each component has its own LED shape and placement and is stored as `shape` lines in the config.

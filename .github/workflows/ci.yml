@@ -39,7 +39,7 @@ jobs:
           exit $mock.ExitCode
       - name: Unpack the bundle and start its OpenRGB (the runner is admin, like the UAC-elevated path)
         run: |
-          $p = Start-Process ./canvas-led.exe --install -PassThru; $null = $p.Handle; $p.WaitForExit()   # not -Wait: that also waits for the OpenRGB it starts
+          $p = Start-Process ./canvas-led.exe --install -PassThru; $null = $p.Handle; $p.WaitForExit()   # not -Wait: that would also wait for a PawnIO setup that hangs, which --install gives up on
           if ($p.ExitCode) { throw "canvas-led.exe --install exited $($p.ExitCode)" }
           if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { "::warning::PawnIO did not install on this runner" }
           for ($t = 0; $t -lt 30; $t++) {
@@ -48,8 +48,13 @@ jobs:
           }
           $on = (Get-NetTCPConnection -LocalPort 6742 -State Listen -ErrorAction SilentlyContinue).LocalAddress
           if ($on -and "$on" -ne '127.0.0.1') { throw "OpenRGB listens on $on, not just loopback" }
-          if ($on) { 'bundled OpenRGB SDK server is up, loopback only'; exit 0 }
-          throw 'bundled OpenRGB did not start its SDK server on 6742'
+          if (-not $on) { throw 'bundled OpenRGB did not start its SDK server on 6742' }
+          (Get-Service OpenRGB).WaitForStatus('Running', '00:01:00')   # it listens before its device scan and reports Running after it
+          $s = Get-CimInstance Win32_Service -Filter "Name='OpenRGB'"
+          if ($s.State -ne 'Running' -or $s.StartMode -ne 'Auto') { throw "OpenRGB service: $($s.State) $($s.StartMode)" }
+          if ($s.PathName -notlike '"*\Canvas LED\OpenRGB-*\OpenRGB.exe"') { throw "service path is not quoted or not ours: $($s.PathName)" }
+          if (@(Get-Process OpenRGB).Count -ne 1) { throw 'more than one OpenRGB' }
+          'bundled OpenRGB service is up, loopback only'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: canvas-led

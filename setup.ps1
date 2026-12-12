@@ -46,7 +46,7 @@ if (-not $admin) {
   if (-not ($hasOpenRGB -and $hasPawnIO)) {
     # a release canvas-led.exe carries a trimmed OpenRGB and the PawnIO setup: unpack those (exit 2 = a lean build without them)
     Write-Host "`nUnpacking the bundled OpenRGB and PawnIO..."
-    $p = Start-Process "$PSScriptRoot\canvas-led.exe" --install -PassThru; $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode   # not -Wait: it would also wait for the OpenRGB this starts
+    $p = Start-Process "$PSScriptRoot\canvas-led.exe" --install -PassThru; $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode   # not -Wait: it would also wait for a PawnIO setup that hangs, which --install gives up on
     if ($code -eq 2) {
       if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         Write-Host "`nwinget is missing. Install 'App Installer' from the Microsoft Store, then run setup again." -ForegroundColor Red
@@ -64,12 +64,17 @@ if (-not $admin) {
   if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
 
   # restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
-  # with the OpenRGB service (its MSI adds it), that service is the one copy: stop any other OpenRGB, restart the service
+  # with the OpenRGB service (its MSI or --install adds it), that service is the one copy: stop any other OpenRGB, restart the service
   $svc = Get-CimInstance Win32_Service -Filter "Name='OpenRGB'" -ErrorAction SilentlyContinue
   $keep = if ($svc) { [int]$svc.ProcessId } else { 0 }
   Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Where-Object { -not $keep -or $_.Id -ne $keep } | Stop-Process -Force
   Start-Sleep 1
-  if ($svc) { Write-Host "`nRestarting the OpenRGB service..."; Restart-Service OpenRGB -Force }
+  if ($svc) {
+    Write-Host "`nRestarting the OpenRGB service..."
+    $s = Get-Service OpenRGB
+    if ($s.Status -eq 'StartPending') { $s.WaitForStatus('Running', '00:01:00') }   # it cannot be stopped while it scans your devices (about 10 s)
+    Restart-Service OpenRGB -Force
+  }
   else { Write-Host "`nStarting OpenRGB as administrator..."; Start-Process $openrgb '--server --server-host 127.0.0.1 --noautoconnect' -WindowStyle Minimized }
   $t = 0; while (-not (Listening) -and $t++ -lt 30) { Start-Sleep 1 }
   if (-not (Listening)) { throw 'OpenRGB SDK server did not start on port 6742' }

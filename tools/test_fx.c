@@ -1,5 +1,6 @@
 // Checks the effects and their settings against the app's own source, with no window or hardware:
 //   zig cc -target x86_64-windows-gnu tools/test_fx.c -o test_fx.exe -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
+#define BUNDLE OpenRGB-1.1   // the standalone exe's half too; nothing here runs the install
 #include "../src/main.c"
 #undef NDEBUG
 #include <assert.h>
@@ -150,5 +151,12 @@ int main(void) {
   assert(launch_how(SERVICE_RUNNING) == LAUNCH_WAIT);
   assert(launch_how(SERVICE_STOP_PENDING) == LAUNCH_WAIT);
   assert(launch_how((DWORD)-1) == LAUNCH_WAIT);               // could not ask: never guess
+  // only a service that runs from our own folder may be repointed
+  const wchar_t *ours = L"C:\\Program Files\\Canvas LED\\OpenRGB-1.1";
+  assert(our_service(L"\"C:\\Program Files\\Canvas LED\\OpenRGB-1.1\\OpenRGB.exe\"", ours));
+  assert(our_service(L"\"c:\\program files\\canvas led\\OpenRGB-1.0\\OpenRGB.exe\"", ours));   // an older bundle
+  assert(our_service(L"C:\\Program Files\\Canvas LED\\OpenRGB-1.1\\OpenRGB.exe", ours));        // added by hand without quotes
+  assert(!our_service(L"\"C:\\Program Files\\OpenRGB\\OpenRGB.exe\"", ours));                   // the MSI's
+  assert(!our_service(L"\"C:\\Program Files\\Canvas LED 2\\OpenRGB.exe\"", ours) && !our_service(L"", ours));
   _wremove(f); puts("OK");
 }

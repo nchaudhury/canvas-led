@@ -10,7 +10,7 @@ $rcflags = @(); $ccflags = @()
 
 if ($Bundle) {
   # Pinned downloads; bump all three hashes together. BUNDLE names the install folder, so a new version unpacks fresh.
-  $name = 'OpenRGB-1.1'
+  $name = 'OpenRGB-1.1'   # shortcut: a running service of an older bundle keeps running until a restart, replace it in --install with the next version bump
   $get = @(
     @{ url = 'https://github.com/CalcProgrammer1/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.zip'; sha = '63291726C6FC84EB479EF2EE752E97E1187F6CE9C49FD27EEE40DED588A8172A'; file = 'openrgb.zip' }
     @{ url = 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe'; sha = '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032'; file = 'PawnIO_setup.exe' }

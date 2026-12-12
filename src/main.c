@@ -708,7 +708,7 @@ static int program_files(wchar_t *p) {  // p: MAX_PATH wide chars
 }
 // Loopback only: OpenRGB 0.9 listens on every network interface by default, and the server runs elevated with no authentication.
 #define SERVER_ARGS L"--server --server-host 127.0.0.1 --noautoconnect"
-// 0: no service named OpenRGB (its MSI adds one); (DWORD)-1: could not ask; else its dwCurrentState. No admin needed.
+// 0: no service named OpenRGB (its MSI or our --install adds one); (DWORD)-1: could not ask; else its dwCurrentState. No admin needed.
 static DWORD service_state(void) {
   SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), v = m ? OpenServiceW(m, L"OpenRGB", SERVICE_QUERY_STATUS) : NULL;
   SERVICE_STATUS st; DWORD r = !m ? (DWORD)-1 : v ? (QueryServiceStatus(v, &st) ? st.dwCurrentState : (DWORD)-1) : GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST ? 0 : (DWORD)-1;
@@ -740,8 +740,27 @@ static void launch_openrgb(void) {  // once per session: start the OpenRGB servi
 #include <compressapi.h>
 #define WSTR_(x) L## #x
 #define WSTR(x) WSTR_(x)
+// Does this service run from Program Files\Canvas LED\ (dir without its last part, <BUNDLE>)? If not, it is the user's own OpenRGB.
+static int our_service(const wchar_t *cmd, const wchar_t *dir) { return !_wcsnicmp(cmd + (*cmd == '"'), dir, wcslen(dir) - wcslen(WSTR(BUNDLE))); }
+// Add the OpenRGB service, or point ours at this bundle, and start it. It starts with Windows, so later sign-ins need no UAC prompt.
+// No arguments: started as a service, OpenRGB runs its SDK server on 127.0.0.1, with its settings next to its exe where only admins can write.
+static int start_service(const wchar_t *dir) {
+  wchar_t exe[MAX_PATH + 80] = L"\""; wcscat(exe, dir); wcscat(exe, L"\\OpenRGB.exe\"");   // quoted: the path has spaces
+  DWORD rights = SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG | SERVICE_START, n;
+  union { QUERY_SERVICE_CONFIGW c; BYTE b[8192]; } q;   // 8 KB is the most it can return
+  SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE); if (!m) return 0;
+  SC_HANDLE v = CreateServiceW(m, L"OpenRGB", L"OpenRGB", rights, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, exe, NULL, NULL, NULL, NULL, NULL);
+  int ours = !!v;
+  if (!v && GetLastError() == ERROR_SERVICE_EXISTS && (v = OpenServiceW(m, L"OpenRGB", rights)))
+    ours = QueryServiceConfigW(v, &q.c, sizeof q, &n) && our_service(q.c.lpBinaryPathName, dir);
+  int ok = v && (!ours || ChangeServiceConfigW(v, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, exe, NULL, NULL, NULL, NULL, NULL, NULL))
+    && (StartServiceW(v, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING);
+  if (v) CloseServiceHandle(v);
+  CloseServiceHandle(m);
+  return ok;
+}
 // Runs elevated (canvas-led.exe --install): unpack the trimmed OpenRGB build.ps1 -Bundle embedded (resource 2) into
-// Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then start OpenRGB as the SDK server.
+// Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then run OpenRGB as a service.
 static int install_bundle(void) {
   // like dwmapi below: cabinet.dll is not a KnownDLL, and here a copy planted next to the exe would run as admin
   HMODULE cab = LoadLibraryExW(L"cabinet.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!cab) return 1;
@@ -785,8 +804,7 @@ static int install_bundle(void) {
     SHELLEXECUTEINFOW se = {sizeof se, SEE_MASK_NOCLOSEPROCESS, NULL, L"open", path, L"-install -silent", dir, SW_HIDE};
     if (ShellExecuteExW(&se) && se.hProcess) { WaitForSingleObject(se.hProcess, 120000); CloseHandle(se.hProcess); }
   }
-  wcscpy(path, dir); wcscat(path, L"\\OpenRGB.exe");
-  return (INT_PTR)ShellExecuteW(NULL, L"open", path, SERVER_ARGS, dir, SW_SHOWMINNOACTIVE) <= 32;
+  return !start_service(dir);
 }
 #endif
 

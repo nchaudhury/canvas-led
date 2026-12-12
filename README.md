@@ -15,7 +15,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 
 - installs OpenRGB and the PawnIO driver (through winget),
 - closes SignalRGB, iCUE, Synapse and other RGB apps that fight over the same devices,
-- restarts OpenRGB as one elevated SDK server (the OpenRGB service, if you installed the MSI),
+- restarts OpenRGB as one elevated SDK server (the OpenRGB service, if there is one),
 - imports your SignalRGB layout if you have one and no `canvas-led.cfg` yet (needs Python),
 - starts Canvas LED.
 
@@ -56,7 +56,7 @@ What is on screen also saves itself to `canvas-led.cfg` next to the exe, along w
 
 **RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
 
-To start OpenRGB as admin at login without a UAC prompt, install the [OpenRGB MSI](https://openrgb.org), which adds an OpenRGB service. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With no service, Canvas LED launches OpenRGB elevated itself, which costs one UAC prompt. It never starts a second copy.
+To start OpenRGB as admin with Windows and without a UAC prompt, run the release exe with no OpenRGB installed: its first run adds an OpenRGB service (one UAC prompt). Or install the [OpenRGB MSI](https://openrgb.org), which adds one too. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With an OpenRGB in `Program Files\OpenRGB` but no service, Canvas LED launches it elevated itself, which costs one UAC prompt each time. It never starts a second copy.
 
 ## Effects
 | Effect | Its own controls |
@@ -88,7 +88,7 @@ winget install zig.zig
 ```
 
 ### Standalone exe
-`-Bundle` downloads pinned, checksummed OpenRGB 1.1 and PawnIO 2.2.0. It keeps only what `OpenRGB --server` loads (the GUI plugins, OpenGL and the DirectX shader compiler are dropped: 48.6 MB becomes 35 MB) and LZMS-compresses that into the exe (14.5 MB). On first run with no OpenRGB installed, Canvas LED asks once for admin. It then unpacks to `Program Files\Canvas LED\`, installs PawnIO if it is missing, and starts the server. An OpenRGB you installed yourself is still used first. Licenses: [THIRD-PARTY.md](THIRD-PARTY.md).
+`-Bundle` downloads pinned, checksummed OpenRGB 1.1 and PawnIO 2.2.0. It keeps only what `OpenRGB --server` loads (the GUI plugins, OpenGL and the DirectX shader compiler are dropped: 48.6 MB becomes 35 MB) and LZMS-compresses that into the exe (14.5 MB). On first run with no OpenRGB installed, Canvas LED asks once for admin. It then unpacks to `Program Files\Canvas LED\`, installs PawnIO if it is missing, and adds OpenRGB as a service that starts with Windows, so there is no prompt after that. An OpenRGB you installed yourself is still used first. Licenses: [THIRD-PARTY.md](THIRD-PARTY.md).
 
 ## Test without hardware
 ```
