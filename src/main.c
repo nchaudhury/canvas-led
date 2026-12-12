@@ -87,6 +87,7 @@ typedef struct { int n; uint32_t off; int slow; double next; } Ctrl;  // off: by
 typedef struct {
   SOCKET s; int nctrl, nitems; Ctrl *ctrls; Item *items;
   uint8_t *frame, *prev; uint32_t frame_len;
+  uint32_t skip, proto;   // skip: bytes of an unwanted packet still to drop; proto: what the server offered, before our cap
 } Net;
 
 typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; uint32_t own; } Pose;   // an item's placement, by key
@@ -606,7 +607,7 @@ static DWORD WINAPI net_thread(LPVOID hwnd) {
   setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char *)&one, 4);
   if (!n || s == INVALID_SOCKET || connect(s, (struct sockaddr *)&a, sizeof a)) goto fail;
   send_pkt(s, 0, 40, &proto, 4);
-  if ((b = recv_pkt(s, 40, &len)) && len >= 4) { uint32_t sv; memcpy(&sv, b, 4); if (sv < proto) proto = sv; } else proto = 0;
+  if ((b = recv_pkt(s, 40, &len)) && len >= 4) { uint32_t sv; memcpy(&sv, b, 4); n->proto = sv; if (sv < proto) proto = sv; } else proto = 0;
   free(b);
   send_pkt(s, 0, 50, "Canvas LED", 11);
   send_pkt(s, 0, 0, NULL, 0);
@@ -826,6 +827,23 @@ static int ctrl_due(Ctrl *c, double ms) {   // may it get a frame now? counts as
   return 1;
 }
 
+// The server talks unprompted for DEVICE_LIST_UPDATED (id 100): re-enumerate. Other packets (OpenRGB 1.1 sends one when a profile is saved) are dropped.
+// Reads only what FIONREAD said is waiting, so it never blocks; a header that is only partly there stays for the next tick.
+static void net_events(Net *n, u_long avail) {
+  uint8_t b[256]; uint32_t h[4];
+  while (avail) {
+    if (n->skip) {
+      u_long want = n->skip < avail ? n->skip : avail; int k = recv(n->s, (char *)b, (int)(want < sizeof b ? want : sizeof b), 0);
+      if (k <= 0) { net_close(); return; }
+      n->skip -= k; avail -= k; continue;
+    }
+    if (avail < 16) return;
+    if (recv(n->s, (char *)h, 16, 0) != 16 || memcmp(h, "ORGB", 4) || h[3] > (16u << 20)) { net_close(); return; }
+    avail -= 16;
+    if (h[2] == 100) { reconnect_now(); return; }
+    n->skip = h[3];
+  }
+}
 // Evaluate the effect at every LED and write the frame; send OpenRGB the controllers that changed, and all of them once a second.
 static void tick_leds(void) {
   Net *n = &G.net;
@@ -842,8 +860,8 @@ static void tick_leds(void) {
     }
   }
   if (n->s == INVALID_SOCKET || !n->frame_len) return;
-  u_long avail = 0;  // the server only talks unprompted for DEVICE_LIST_UPDATED: re-enumerate
-  if (!ioctlsocket(n->s, FIONREAD, &avail) && avail) { reconnect_now(); return; }
+  u_long avail = 0;
+  if (!ioctlsocket(n->s, FIONREAD, &avail) && avail) { net_events(n, avail); if (n->s == INVALID_SOCKET) return; }
   double ms = G.last.QuadPart * 1000.0 / G.qpf.QuadPart; int all = ms - G.last_send > 1000;
   WSABUF b[256]; DWORD nb = 0, len = 0, sent;   // net_thread takes no more controllers than this
   for (int k = 0; k < n->nctrl; k++) {
@@ -1356,7 +1374,7 @@ static void paint_all(void) {
   fill(0, 0, PW, PH, C_BG);
   wchar_t b[160], st[300]; int on = G.net.s != INVALID_SOCKET;
   disc(G.top.left + S(5), (G.top.top + G.top.bottom) / 2, S(8), on ? 0x3ddc84 : G.connecting ? 0xffb020 : 0xff5c5c);
-  if (on) swprintf(b, 160, L"OpenRGB \x00b7 %d device%ls", G.nctrl_seen, G.nctrl_seen == 1 ? L"" : L"s");
+  if (on) swprintf(b, 160, L"OpenRGB \x00b7 %d device%ls%ls", G.nctrl_seen, G.nctrl_seen == 1 ? L"" : L"s", G.net.proto < 6 ? L" \x00b7 update OpenRGB (security)" : L"");
   else swprintf(b, 160, G.connecting ? L"Connecting to OpenRGB\x2026" : L"OpenRGB offline \x00b7 retrying");
   if (G.file[0]) {
     const wchar_t *nm = wcsrchr(G.file, L'\\'), *dot; nm = nm ? nm + 1 : G.file; dot = wcsrchr(nm, L'.');

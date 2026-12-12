@@ -59,6 +59,8 @@ What is on screen also saves itself to `canvas-led.cfg` next to the exe, along w
 
 To start OpenRGB as admin with Windows and without a UAC prompt, run the standalone exe with no OpenRGB installed: its first run adds an OpenRGB service (one UAC prompt). Or install the [OpenRGB MSI](https://openrgb.org), which adds one too. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With an OpenRGB in `Program Files\OpenRGB` but no service, Canvas LED launches it elevated itself, which costs one UAC prompt each time. It never starts a second copy.
 
+If the status line adds "update OpenRGB (security)", your OpenRGB speaks an older SDK protocol (below 6) and predates the security fixes; update it.
+
 ## Effects
 | Effect | Its own controls |
 |---|---|

@@ -38,6 +38,17 @@ static int frame_at(SOCKET c, double ms, uint32_t col[2]) {
   }
 }
 
+// What the server sends on its own: bytes into the app's socket (a header, then n bytes of body), and how many wait there once they have arrived.
+static void srv_send(SOCKET c, const char *magic, uint32_t id, uint32_t size, int hdr, int body) {
+  uint8_t b[700] = {0}; uint32_t h[3] = {0, id, size}; memcpy(b, magic, 4); memcpy(b + 4, h, 12); assert(hdr <= 16 && body <= 600 && (hdr == 16 || !body));
+  assert(send(c, (char *)b, hdr + body, 0) == hdr + body);
+}
+static u_long waiting(u_long want) { u_long a = 0; for (int i = 0; i < 400 && (ioctlsocket(G.net.s, FIONREAD, &a), a < want); i++) Sleep(5); return a; }
+static void relink(SOCKET ls, struct sockaddr_in *sa, SOCKET *c) {   // a fresh connection, as net_thread leaves it after a reconnect
+  DWORD to = 5000; closesocket(*c); assert(G.net.s == INVALID_SOCKET); G.net.s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); G.net.skip = 0;
+  assert(!connect(G.net.s, (struct sockaddr *)sa, sizeof *sa)); *c = accept(ls, NULL, NULL); assert(*c != INVALID_SOCKET); setsockopt(*c, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, 4);
+}
+
 int main(void) {
   fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
   // the defaults look like version 0.4: Sweep goes left-right and back, Wave runs right on its old slant
@@ -231,6 +242,25 @@ int main(void) {
     full = G.last_send; *clk() += 0.05; got = frame_at(c, ms += step, col); slow += got >> 1; assert(got == (G.last_send != full ? 3 : 1) && ms - G.last_send < 1001);
   }
   assert(slow == 4 || slow == 5); assert(col[1] == 0x102030);
+  // packets the server sends on its own: only id 100 (device list changed) reconnects; others are dropped, however their body arrives
+  srv_send(c, "ORGB", 160, 600, 16, 100); assert(waiting(116) == 116);   // the header and a part of the body
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 500 && !waiting(0));
+  { char z[300] = {0}; assert(send(c, z, 300, 0) == 300); } assert(waiting(300) == 300);
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 200 && !waiting(0));
+  { char z[200] = {0}; assert(send(c, z, 200, 0) == 200); } srv_send(c, "ORGB", 161, 0, 16, 0); assert(waiting(216) == 216);   // the end of it, then a whole packet
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 0 && !waiting(0));
+  srv_send(c, "ORGB", 160, 8, 10, 0); assert(waiting(10) == 10);   // a header that is only partly there stays in the socket
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && waiting(0) == 10);
+  { uint8_t z[16]; uint32_t h[4] = {0, 0, 160, 8}; memcpy(z, h, 16); assert(send(c, (char *)z + 10, 6, 0) == 6); } assert(waiting(16) == 16);   // its rest
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 8 && !waiting(0));
+  { char z[8] = {0}; assert(send(c, z, 8, 0) == 8); } frame_at(c, ms += step, col); assert(G.net.skip == 0);
+  { char z[300] = {0}; srv_send(c, "ORGB", 160, 300, 16, 0); assert(send(c, z, 300, 0) == 300); } srv_send(c, "ORGB", 100, 0, 16, 0); assert(waiting(332) == 332);   // two at once, id 100 second
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET && GetTickCount() - G.last_try >= 3000);   // reconnects at once
+  relink(ls, &sa, &c); srv_send(c, "ORGX", 160, 4, 16, 0); assert(waiting(16) == 16);   // a wrong magic closes it, to retry in 3 s
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET && GetTickCount() - G.last_try < 1000);
+  relink(ls, &sa, &c); srv_send(c, "ORGB", 160, (16u << 20) + 1, 16, 0); assert(waiting(16) == 16);   // so does a size over 16 MB
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET);
+  relink(ls, &sa, &c);
   to = 50; setsockopt(G.net.s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, 4);   // a server that stops reading: the connection is closed, the app goes on
   for (i = 0; i < 1000000 && G.net.s != INVALID_SOCKET; i++) { G.last.QuadPart += 2000000; tick_leds(); }
   assert(G.net.s == INVALID_SOCKET); closesocket(c); closesocket(ls);
