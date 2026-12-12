@@ -6,6 +6,7 @@ A small, fast RGB lighting app for Windows. You place your LED strips, fans and 
 - **Light on resources.**
   - Visible: about 8% of one core at 60 fps with a full layout.
   - Minimized: about 0% (only LED output keeps running).
+  - Covered by other windows: about 1% (LED output keeps running).
   - About 20 MB of RAM.
 - **Smooth.** A high-resolution waitable timer paces frames evenly at a frame rate you set (10–144 fps).
 - **Hardware via [OpenRGB](https://openrgb.org).** OpenRGB is open source and already supports Razer, Corsair, Gigabyte, ARGB controllers, RAM and more. Canvas LED talks to its SDK server on `127.0.0.1:6742`.

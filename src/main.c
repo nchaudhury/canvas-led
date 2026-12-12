@@ -1531,6 +1531,19 @@ static DWORD WINAPI pace_thread(LPVOID hwnd) {
   }
 }
 
+// 1 when no point of a 5x5 grid over the canvas shows our window (other windows cover it). A disabled window (modal dialog) counts as visible: WindowFromPoint skips it.
+static int covered(void) {
+  HWND hwnd = G.hwnd;
+  if (!IsWindowEnabled(hwnd)) return 0;
+  for (int i = 0; i < 25; i++) {
+    POINT p = {G.canvas.left + (G.canvas.right - G.canvas.left) * (i % 5 * 2 + 1) / 10, G.canvas.top + (G.canvas.bottom - G.canvas.top) * (i / 5 * 2 + 1) / 10};
+    ClientToScreen(hwnd, &p);
+    HWND w = WindowFromPoint(p);
+    if (w && GetAncestor(w, GA_ROOT) == hwnd) return 0;
+  }
+  return 1;
+}
+
 static UINT taskbar_msg;   // "TaskbarCreated": Explorer (re)started, so the tray icon has to be added again
 static void tray_add(HWND hwnd) {
   NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1, NIF_ICON | NIF_MESSAGE | NIF_TIP, WM_TRAY, LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1))};
@@ -1606,7 +1619,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (G.saved_at && (int)(GetTickCount() - G.saved_at) > 2000) { G.saved_at = 0; G.full = 1; }
     if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {   // hidden in the tray: keep the LEDs running, skip repaints
       if (G.full) InvalidateRect(hwnd, NULL, FALSE);
-      else if ((cur()->speed && (G.effect || cur()->rainbow)) || G.blink || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
+      else if ((cur()->speed && (G.effect || cur()->rainbow) && !covered()) || G.blink || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
     }
     return 0;
   }

@@ -52,7 +52,7 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 - Full repaints only on input. Animation ticks repaint just the canvas rectangle.
 - Effect tiles are kept as pixels and redrawn only when a setting of that effect changes. Folded or scrolled-away cards draw nothing.
 - Frames come from a high-resolution waitable timer on an absolute schedule, at the frame rate the user picks (10–144, default 60). Both the hardware output and the preview update every frame.
-- No painting while minimized.
+- No painting while minimized. While other windows cover the canvas (none of a 5x5 grid of points shows our window) the animation does not repaint either; a sliver that still shows refreshes a few times a second.
 - The preview samples the effect every 4 px and interpolates. Effects that do not vary down the canvas compute one row and copy it.
 - Name tags are rendered once into 8-bit masks and blended each frame, so animation frames run no GDI text.
 - Built with `-O2`, for roughly half the drawing time of `-Os`. Code that does not run every frame is built small instead (`SMALL_BEGIN` / `SMALL_END` in `main.c`), which saves about 20 KB.
