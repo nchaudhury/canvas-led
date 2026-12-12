@@ -144,5 +144,11 @@ int main(void) {
   assert(razer_argb_path("HID: \\\\?\\hid vid_1532&pid_0f1f&mi_00 a {b}", path));
   assert(!razer_argb_path("HID: \\\\?\\HID VID_1532&PID_0F1F&MI_01 a {b}", path) && !razer_argb_path("HID: \\\\?\\HID VID_1532&PID_00B3&MI_00 a {b}", path));
   assert(!razer_argb_path("HID: mock/Razer", path) && !razer_argb_path("", path));
+  assert(launch_how(0) == LAUNCH_EXE);                        // no service: zip install, or the bundle's first run
+  assert(launch_how(SERVICE_STOPPED) == LAUNCH_SERVICE);
+  assert(launch_how(SERVICE_START_PENDING) == LAUNCH_WAIT);   // still scanning devices
+  assert(launch_how(SERVICE_RUNNING) == LAUNCH_WAIT);
+  assert(launch_how(SERVICE_STOP_PENDING) == LAUNCH_WAIT);
+  assert(launch_how((DWORD)-1) == LAUNCH_WAIT);               // could not ask: never guess
   _wremove(f); puts("OK");
 }

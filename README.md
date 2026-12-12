@@ -15,14 +15,14 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 
 - installs OpenRGB and the PawnIO driver (through winget),
 - closes SignalRGB, iCUE, Synapse and other RGB apps that fight over the same devices,
-- restarts OpenRGB as one elevated SDK server,
+- restarts OpenRGB as one elevated SDK server (the OpenRGB service, if you installed the MSI),
 - imports your SignalRGB layout if you have one and no `canvas-led.cfg` yet (needs Python),
 - starts Canvas LED.
 
 `setup.cmd -Probe` only reports what it would fix and changes nothing.
 
 ## Use
-1. Or by hand: install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. Canvas LED starts `OpenRGB.exe --server` itself if nothing is listening.
+1. Or by hand: install OpenRGB (`winget install OpenRGB.OpenRGB`) and close SignalRGB, iCUE and Synapse, which fight over the same USB devices. Run **only one** OpenRGB, with its SDK server on. If nothing is listening, Canvas LED starts the OpenRGB service when one is installed and stopped, waits while it is starting, and otherwise starts `OpenRGB.exe --server` itself.
 2. Download `canvas-led.exe` from [Releases](https://github.com/nchaudhury/canvas-led/releases) (`latest` is rebuilt on every push to main; each release ships a `SHA256SUMS.txt`, and `gh attestation verify canvas-led.exe --repo nchaudhury/canvas-led` proves the exe was built here from this source) or [build it](#build), then run it. Each OpenRGB zone appears as an item on the canvas.
 3. Controls:
 
@@ -56,16 +56,7 @@ What is on screen also saves itself to `canvas-led.cfg` next to the exe, along w
 
 **RAM and other SMBus devices** need OpenRGB running **as administrator** with the [PawnIO](https://pawnio.eu) driver installed. USB devices work without either.
 
-To start OpenRGB as admin at login without a UAC prompt, register a scheduled task from an elevated PowerShell. Without one, Canvas LED launches OpenRGB elevated itself, which costs one UAC prompt:
-
-```powershell
-$u = "$env:USERDOMAIN\$env:USERNAME"
-Register-ScheduledTask -TaskName 'OpenRGB Server (Canvas LED)' `
-  -Action (New-ScheduledTaskAction -Execute 'C:\Program Files\OpenRGB\OpenRGB.exe' -Argument '--server --server-host 127.0.0.1 --noautoconnect') `
-  -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) `
-  -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) `
-  -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
-```
+To start OpenRGB as admin at login without a UAC prompt, install the [OpenRGB MSI](https://openrgb.org), which adds an OpenRGB service. Canvas LED then waits for that service while it scans your devices (about 10 s), and starts it if it is stopped (one UAC prompt). With no service, Canvas LED launches OpenRGB elevated itself, which costs one UAC prompt. It never starts a second copy.
 
 ## Effects
 | Effect | Its own controls |

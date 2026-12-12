@@ -708,10 +708,26 @@ static int program_files(wchar_t *p) {  // p: MAX_PATH wide chars
 }
 // Loopback only: OpenRGB 0.9 listens on every network interface by default, and the server runs elevated with no authentication.
 #define SERVER_ARGS L"--server --server-host 127.0.0.1 --noautoconnect"
-static void launch_openrgb(void) {  // once per session: start an installed OpenRGB as a headless SDK server
+// 0: no service named OpenRGB (its MSI adds one); (DWORD)-1: could not ask; else its dwCurrentState. No admin needed.
+static DWORD service_state(void) {
+  SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), v = m ? OpenServiceW(m, L"OpenRGB", SERVICE_QUERY_STATUS) : NULL;
+  SERVICE_STATUS st; DWORD r = !m ? (DWORD)-1 : v ? (QueryServiceStatus(v, &st) ? st.dwCurrentState : (DWORD)-1) : GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST ? 0 : (DWORD)-1;
+  if (v) CloseServiceHandle(v);
+  if (m) CloseServiceHandle(m);
+  return r;
+}
+enum { LAUNCH_WAIT, LAUNCH_SERVICE, LAUNCH_EXE };
+static int launch_how(DWORD state) { return !state ? LAUNCH_EXE : state == SERVICE_STOPPED ? LAUNCH_SERVICE : LAUNCH_WAIT; }   // a starting or running service just needs time
+static void launch_openrgb(void) {  // once per session: start the OpenRGB service, else an installed OpenRGB as a headless SDK server
   if (G.launched) return;
+  int how = launch_how(service_state());
+  if (how == LAUNCH_WAIT) return;   // the next failed connect asks again: never a second copy beside a service that is still scanning
   G.launched = 1;
   wchar_t exe[MAX_PATH + 32];
+  if (how == LAUNCH_SERVICE) {   // sc.exe from the system folder, never the search path: it runs elevated
+    if (GetSystemDirectoryW(exe, MAX_PATH)) { wcscat(exe, L"\\sc.exe"); ShellExecuteW(G.hwnd, L"runas", exe, L"start OpenRGB", NULL, SW_HIDE); }
+    return;
+  }
   if (!program_files(exe)) return;
   wcscat(exe, L"\\OpenRGB\\OpenRGB.exe");
   // elevated: RAM and other SMBus devices are only visible to an admin OpenRGB (one UAC prompt)

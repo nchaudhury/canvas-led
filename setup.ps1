@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 # the paths canvas-led.exe launches (launch_openrgb in src/main.c): your own OpenRGB, else the one a release exe unpacked
 # GetFolderPath, not $env:ProgramFiles: anything running as you can set that variable, and this is started as admin
 $pf = [Environment]::GetFolderPath('ProgramFiles')
-function Find-OpenRGB { @("$pf\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$pf\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
+function Find-OpenRGB { @("$pf\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$pf\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue | Sort-Object { [version]($_.Directory.Name -replace '^OpenRGB-') } -Descending).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
 $openrgb = Find-OpenRGB
 $cfg = "$PSScriptRoot\canvas-led.cfg"
 # apps that fight OpenRGB over the same USB/SMBus devices
@@ -64,10 +64,13 @@ if (-not $admin) {
   if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
 
   # restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
-  Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Stop-Process -Force
+  # with the OpenRGB service (its MSI adds it), that service is the one copy: stop any other OpenRGB, restart the service
+  $svc = Get-CimInstance Win32_Service -Filter "Name='OpenRGB'" -ErrorAction SilentlyContinue
+  $keep = if ($svc) { [int]$svc.ProcessId } else { 0 }
+  Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Where-Object { -not $keep -or $_.Id -ne $keep } | Stop-Process -Force
   Start-Sleep 1
-  Write-Host "`nStarting OpenRGB as administrator..."
-  Start-Process $openrgb '--server --server-host 127.0.0.1 --noautoconnect' -WindowStyle Minimized
+  if ($svc) { Write-Host "`nRestarting the OpenRGB service..."; Restart-Service OpenRGB -Force }
+  else { Write-Host "`nStarting OpenRGB as administrator..."; Start-Process $openrgb '--server --server-host 127.0.0.1 --noautoconnect' -WindowStyle Minimized }
   $t = 0; while (-not (Listening) -and $t++ -lt 30) { Start-Sleep 1 }
   if (-not (Listening)) { throw 'OpenRGB SDK server did not start on port 6742' }
 }
