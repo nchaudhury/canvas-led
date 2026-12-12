@@ -29,6 +29,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 | Action | How |
 |---|---|
 | Select | Click it, or its row in the device list, where Up / Down then step through the devices. Where devices overlap, click again to reach the one underneath |
+| Select several | `Ctrl`+click them, on the canvas or in the device list, or drag a box around them from an empty spot. Move, resize and hide then work on all of them at once and keep their arrangement; `Esc` deselects |
 | Find the real device | Click it on the canvas: it blinks blue 5 times while every other LED is off |
 | Move | Drag, or click it on the canvas and use the arrow keys (hold Shift for steps of 10) |
 | Resize | Drag the selected item's bottom-right corner (width and height separately), or mouse wheel over an item |

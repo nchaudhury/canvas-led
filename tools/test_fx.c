@@ -75,5 +75,17 @@ int main(void) {
   assert(save_cfg_to(f, 0)); G.nsaved = 0; load_cfg(f, 0);
   assert(G.nsaved == 2 && G.saved[find_saved("dev|loc|0")].own == 0xffffff && G.saved[find_saved("dev|loc|1")].own == (OWN | 0x102030));
   assert(undo_step() && G.net.items[1].own == 0xffffff);
+  // several selected devices: they move, scale and hide as one and keep their arrangement; the others stay put
+  push_item(&G.net.items, &G.net.nitems); Item *i0 = &G.net.items[0], *i1 = i0 + 1, *i2 = i0 + 2;
+  for (int k = 0; k < 3; k++) { i0[k].gw = k == 1 ? 4 : 2; i0[k].gh = 1; i0[k].sx = i0[k].sy = 5; i0[k].x = 100 + 40 * k; i0[k].y = 50; }
+  i1->rot = 1; select_only(0); select_toggle(1); assert(nsel() == 2 && G.sel == 1);
+  move_sel(-500, 10); assert(i0->x == 0 && i1->x == 40 && i0->y == 60 && i1->y == 60 && i2->x == 180);   // stops as one at the edge
+  scale_sel(0, 60, 2, 3, 0); assert(i0->sx == 10 && i0->sy == 15 && i1->sx == 15 && i1->sy == 10 && i1->x == 80 && i1->y == 60 && i2->sx == 5);   // turned: its width is sy
+  scale_sel(0, 60, 1000, 1000, 1); float bx, by, bw, bh;
+  assert(sel_box(&bx, &by, &bw, &bh) == 2 && bx > -0.01f && by > -0.01f && bx + bw < CW + 0.01f && by + bh < CH + 0.01f && fabsf(i0->sy / i0->sx - 1.5f) < 0.001f);   // fits, same shape
+  scale_sel(bx, by, 0, 0, 0); assert(i0->sx > 0.199f && i1->sx > 0.199f && i0->sx < 0.5f);
+  i0->hidden = 1; float hx = i0->x; hide_sel(); assert(i0->hidden && i1->hidden && !i2->hidden);      // some hidden: hide the rest
+  move_sel(5, 5); assert(i0->x == hx); hide_sel(); assert(!i0->hidden && !i1->hidden);                 // then show them all
+  select_toggle(1); assert(nsel() == 1 && G.sel == 0); select_toggle(0); assert(!nsel() && G.sel == -1);
   _wremove(f); puts("OK");
 }
