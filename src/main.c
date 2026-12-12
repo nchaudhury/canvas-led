@@ -706,6 +706,7 @@ static int program_files(wchar_t *p) {  // p: MAX_PATH wide chars
   DWORD sz = MAX_PATH * sizeof(wchar_t);
   return !RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir", RRF_RT_REG_SZ, NULL, p, &sz);
 }
+static int own_openrgb(wchar_t *p) { return program_files(p) && wcscat(p, L"\\OpenRGB\\OpenRGB.exe"); }   // where an OpenRGB the user installed lives
 // Loopback only: OpenRGB 0.9 listens on every network interface by default, and the server runs elevated with no authentication.
 #define SERVER_ARGS L"--server --server-host 127.0.0.1 --noautoconnect"
 // 0: no service named OpenRGB (its MSI or our --install adds one); (DWORD)-1: could not ask; else its dwCurrentState. No admin needed.
@@ -728,8 +729,7 @@ static void launch_openrgb(void) {  // once per session: start the OpenRGB servi
     if (GetSystemDirectoryW(exe, MAX_PATH)) { wcscat(exe, L"\\sc.exe"); ShellExecuteW(G.hwnd, L"runas", exe, L"start OpenRGB", NULL, SW_HIDE); }
     return;
   }
-  if (!program_files(exe)) return;
-  wcscat(exe, L"\\OpenRGB\\OpenRGB.exe");
+  if (!own_openrgb(exe)) return;
   // elevated: RAM and other SMBus devices are only visible to an admin OpenRGB (one UAC prompt)
   if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) { ShellExecuteW(G.hwnd, L"runas", exe, SERVER_ARGS, NULL, SW_SHOWMINNOACTIVE); return; }
 #ifdef BUNDLE  // no OpenRGB of the user's own: rerun ourselves elevated to unpack and start the bundled one (same one UAC prompt)
@@ -763,7 +763,7 @@ static int start_service(const wchar_t *dir) {
   return ok;
 }
 // Runs elevated (canvas-led.exe --install): unpack the trimmed OpenRGB build.ps1 -Bundle embedded (resource 2) into
-// Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then run OpenRGB as a service.
+// Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then run OpenRGB as a service unless the user has their own.
 static int install_bundle(void) {
   // like dwmapi below: cabinet.dll is not a KnownDLL, and here a copy planted next to the exe would run as admin
   HMODULE cab = LoadLibraryExW(L"cabinet.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!cab) return 1;
@@ -807,6 +807,8 @@ static int install_bundle(void) {
     SHELLEXECUTEINFOW se = {sizeof se, SEE_MASK_NOCLOSEPROCESS, NULL, L"open", path, L"-install -silent", dir, SW_HIDE};
     if (ShellExecuteExW(&se) && se.hProcess) { WaitForSingleObject(se.hProcess, 120000); CloseHandle(se.hProcess); }
   }
+  // setup.ps1 may have come here only for PawnIO: our service would start beside the user's own OpenRGB at every boot
+  if (!service_state() && own_openrgb(path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 0;
   return !start_service(dir);
 }
 #endif
