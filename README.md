@@ -34,6 +34,7 @@ Double-click **`setup.cmd`** and accept the one UAC prompt (only the install and
 | Make room in the panel | Click the **Effects**, **Effect settings** or **Devices** header to fold it. The panel scrolls, and what you folded stays folded after a restart |
 | Find the real device | Click it on the canvas: it blinks blue 5 times while every other LED is off |
 | Move | Drag, or click it on the canvas and use the arrow keys (hold Shift for steps of 10) |
+| Snap to grid | Switch on **Snap to grid** under the canvas: dragging a device or its corner then moves in steps of 2 units, and the dots mark every 10. The arrow keys and the X, Y, W and H numbers still reach every unit. It stays on after a restart |
 | Resize | Drag the selected item's bottom-right corner (width and height separately), or mouse wheel over an item |
 | Hide | `H`, or switch off **Visible** in its properties. A hidden device leaves the canvas and its LEDs turn off; select it in the device list and switch it back on |
 | Give a device its own static color | Select it and click the **Color** box in its properties, then pick one, or switch off **Follow effect**. Handy for LEDs that can only be on or off, which blink where an effect fades |

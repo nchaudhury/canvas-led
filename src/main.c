@@ -120,6 +120,7 @@ static struct {
   Item *blink; DWORD blink_at;          // device just clicked on the canvas: it flashes blue while every other LED is off
   RECT top, panel, info, canvas, fxr[NFX], slotr[NPRE], spd, brt, fpsr, pxr, pyr, sizer, fader, angr, flipr, colr, sw1, sw2, rbw, list, savebtn, asbtn, loadbtn;
   RECT view, sec[3]; int closed, scroll, total;   // the panel's cards (FXS, SETS, DEVS) and the window they scroll in; closed: one bit per folded card; total: their height
+  RECT snapr; int snap;                 // the Snap to grid switch under the canvas, and whether it is on
   RECT dock, dockx, fld[4], rotr[4], colbtn, folr, minus, plus, visr;   // properties of the selected device, below the cards
   int edit; wchar_t ebuf[8];            // the field being typed into (420 + i, 0 = none) and the text so far; empty: the old value is still selected
   RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 3 + k: device k's own, 0 = closed), its HSV
@@ -146,6 +147,9 @@ static float clampf(float v, float a, float b) { return v > a ? v < b ? v : b : 
 static int mini(int a, int b) { return a < b ? a : b; }
 static int maxi(int a, int b) { return a > b ? a : b; }
 static int clampi(int v, int a, int b) { return maxi(a, mini(v, b)); }   // a wins when the range is empty
+
+#define GRID 2   // canvas units; the canvas divides evenly into it, and while snapping shows every fifth step as a dot
+static float snap(float v) { return G.snap ? roundf(v / GRID) * GRID : v; }
 
 // ---------------------------------------------------------------- colors & effects
 #define RGB3(r, g, b) (((uint32_t)(r) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(b))
@@ -301,6 +305,7 @@ static void set_field(int i, float v) {
 //   shape <key> <name> <w> <h> <x,y x,y ...>      (LED coords in physical order)
 //   file  <edited> <path>                         (canvas-led.cfg only: the layout file that was open)
 //   closed <bits>                                 (canvas-led.cfg only: the folded cards)
+//   snap   <0|1>                                  (canvas-led.cfg only: the Snap to grid switch)
 static int find_saved(const char *key) {
   for (int i = 0; i < G.nsaved; i++) if (!strcmp(G.saved[i].key, key)) return i;
   return -1;
@@ -342,7 +347,7 @@ static int save_cfg_to(const wchar_t *path, int own) {   // own: canvas-led.cfg,
     for (int k = 0; k < s->n; k++) fprintf(f, "%d,%d%s", s->xy[2 * k], s->xy[2 * k + 1], k + 1 < s->n ? " " : "");
     fputc('\n', f);
   }
-  if (own) fprintf(f, "closed\t%d\n", G.closed);
+  if (own) fprintf(f, "closed\t%d\nsnap\t%d\n", G.closed, G.snap);
   if (own && G.file[0]) {
     char u[MAX_PATH * 3]; WideCharToMultiByte(CP_UTF8, 0, G.file, -1, u, sizeof u, NULL, NULL);
     fprintf(f, "file\t%d\t%s\n", G.edited, u);
@@ -382,6 +387,7 @@ static void load_cfg(const wchar_t *path, int own) {
     // only from our own file: a layout from someone else must not choose where Save writes
     else if (own && !strcmp(v[0], "file") && n == 3) { G.edited = atoi(v[1]) != 0; if (!MultiByteToWideChar(CP_UTF8, 0, v[2], -1, G.file, MAX_PATH)) G.file[0] = 0; }
     else if (own && !strcmp(v[0], "closed")) G.closed = atoi(v[1]) & 7;
+    else if (own && !strcmp(v[0], "snap")) G.snap = atoi(v[1]) != 0;
     else if (!strcmp(v[0], "item") && (n == 7 || n == 8) && G.nsaved < MAX_SAVED) {
       typeof(G.saved[0]) *s = &G.saved[G.nsaved++];
       s->x = (float)atof(v[1]); s->y = (float)atof(v[2]); s->sx = clampf((float)atof(v[3]), 0.2f, 60.f);
@@ -885,6 +891,7 @@ static void layout(void) {
   SetRect(&G.canvas, cx, cy, cx + cw, cy + ch);
   SetRect(&G.top, cx, S(4), cx + cw, cy - S(10));
   SetRect(&G.info, cx, G.canvas.bottom + S(10), cx + cw, G.canvas.bottom + foot);
+  SetRect(&G.snapr, G.info.right - S(136), G.info.top, G.info.right, G.info.bottom); G.info.right = G.snapr.left - S(16);
   SetRect(&G.asbtn, G.top.right - (G.file[0] ? S(104) : 0), G.top.top, G.top.right, G.top.bottom);   // Save as: only once Save has a file of its own
   int sr = G.file[0] ? G.asbtn.left - S(8) : G.top.right;
   SetRect(&G.savebtn, sr - S(80), G.top.top, sr, G.top.bottom);
@@ -1015,8 +1022,8 @@ static void paint_canvas(void) {
     }
     for (int j = 1; j < step && y + j < ch; j++) memcpy(r0 + j * PW, r0, cw * 4u);
   }
-  int dot = maxi(S(1.5f), 1);
-  for (int j = 20; j < CH; j += 20) for (int i = 20; i < CW; i += 20) blend(c.left + (int)(i * ppu) - dot / 2, c.top + (int)(j * ppu) - dot / 2, dot, dot, 0xffffff, 48);
+  int dot = maxi(S(1.5f), 1), g = G.snap ? 5 * GRID : 20;
+  for (int j = g; j < CH; j += g) for (int i = g; i < CW; i += g) blend(c.left + (int)(i * ppu) - dot / 2, c.top + (int)(j * ppu) - dot / 2, dot, dot, 0xffffff, 48);
   // The selected devices' LEDs go on top with a dark rim: lights at one spot always share a color, so they would merge.
   for (int pass = 0; pass < 6; pass++) for (int q = 0; q < n; q++) {
     Item *it = &G.net.items[q]; if (it->hidden || (pass >= 3 && (pass > 3) != it->on)) continue;
@@ -1264,6 +1271,7 @@ static void paint_all(void) {
   paint_canvas();
   if (nsel()) paint_props();
   if (G.net.nitems) txtr(G.f_small, C_DIM, G.info, L"Click a device to edit it \x00b7 Drag to move \x00b7 Ctrl+click or drag a box to select several \x00b7 Scroll to resize \x00b7 R to rotate \x00b7 H to hide \x00b7 Ctrl+Z to undo", DT_END_ELLIPSIS);
+  toggle(G.snapr, G.snap, 1, 703, L"Snap to grid");
   if (G.pick) paint_picker();   // last: it sits over the panel
 }
 
@@ -1300,6 +1308,7 @@ static int hit(int x, int y) {
   if (PtInRect(&G.savebtn, p)) return 700;
   if (PtInRect(&G.loadbtn, p)) return 701;
   if (PtInRect(&G.asbtn, p)) return 702;
+  if (PtInRect(&G.snapr, p)) return 703;
   int ns = nsel();
   if (ns && PtInRect(&G.dock, p)) {
     if (PtInRect(&G.dockx, p)) return 405;
@@ -1543,7 +1552,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       float v[4]; sel_box(v, v + 1, v + 2, v + 3);
       G.drag = 20 + h - 420; G.moved = 0; G.dox = x; G.doy = v[h - 420]; SetCapture(hwnd);
     }
-    else if (h >= 800 && h < 803) { G.closed ^= 1 << (h - 800); G.dirty = 1; G.dirty_at = GetTickCount(); }   // not part of the layout file: it does not count as edited
+    else if (h == 703 || (h >= 800 && h < 803)) { if (h == 703) G.snap ^= 1; else G.closed ^= 1 << (h - 800); G.dirty = 1; G.dirty_at = GetTickCount(); }   // not part of the layout file: it does not count as edited
     else if (h == 600 || h == 601) { G.drag = 10 + h - 600; SetCapture(hwnd); pick_at(x, y); }
     else if (h >= 610 && h < 618) { pick_set(PRESET[h - 610]); pick_sync(); }
     else if (h >= 700 && h <= 702) layout_file(h - 700);
@@ -1578,7 +1587,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     else if (G.drag >= 10) { pick_at(x, y); redraw_drag(); }
     else if (G.drag == 2 && G.sel >= 0) {   // corner drag sets the box size; X and Y scale independently
       float ppu = rw(G.canvas) / CW, bx, by, w, h; if (!sel_box(&bx, &by, &w, &h)) return 0;
-      scale_sel(bx, by, clampf((x - G.canvas.left) / ppu - G.dox - bx, 1, CW - bx) / w, clampf((y - G.canvas.top) / ppu - G.doy - by, 1, CH - by) / h, 0);
+      float cx = snap((x - G.canvas.left) / ppu - G.dox), cy = snap((y - G.canvas.top) / ppu - G.doy);
+      if (G.snap) { cx = fmaxf(cx, (floorf(bx / GRID) + 1) * GRID); cy = fmaxf(cy, (floorf(by / GRID) + 1) * GRID); }   // never past the first grid line, or a thin device would collapse
+      scale_sel(bx, by, clampf(cx - bx, 1, CW - bx) / w, clampf(cy - by, 1, CH - by) / h, 0);
       mark_dirty(); redraw_drag();
     } else if (G.drag == 3) {
       RECT r = {mini(x, (int)G.dox), mini(y, (int)G.doy), maxi(x, (int)G.dox), maxi(y, (int)G.doy)}, o;
@@ -1589,7 +1600,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
       float nx = roundf((x - G.canvas.left) / ppu - G.dox), ny = roundf((y - G.canvas.top) / ppu - G.doy);   // snap to whole canvas units
       if (!G.moved && fabsf(nx - it->x) < 1 && fabsf(ny - it->y) < 1) return 0;   // a click, not a drag yet
-      G.moved = 1; move_sel(nx - it->x, ny - it->y);
+      float bx, by, w, h; if (!sel_box(&bx, &by, &w, &h)) return 0;
+      G.moved = 1; move_sel(snap(bx + nx - it->x) - bx, snap(by + ny - it->y) - by);   // the corner of the box around the selection lands on the grid
       mark_dirty(); redraw_drag();
     } else { int h = hit(x, y); if (h != G.hover) { G.hover = h; redraw(); } }
     return 0;

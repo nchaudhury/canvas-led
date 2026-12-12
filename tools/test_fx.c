@@ -115,5 +115,20 @@ int main(void) {
   G.net.items[2].hidden = 1; select_only(2); set_field(0, 5); layout(); assert(click_at(G.fld[0].left + 5, G.fld[0].top + 5) == 0 && click_at(G.visr.left + 5, G.visr.top + 5) == 403);   // hidden: no place to edit, but it can be shown again
   // folded cards are remembered, but not by layout files
   G.closed = 5; assert(save_cfg_to(f, 1)); G.closed = 0; load_cfg(f, 0); assert(!G.closed); load_cfg(f, 1); assert(G.closed == 5);
+  // snap to grid: dragging puts the selection's corner on the grid and keeps its arrangement, resizing puts the opposite corner there; off, it follows the mouse
+  G.closed = 0; G.fps = 60; i0 = &G.net.items[0]; i1 = i0 + 1; i0->rot = i1->rot = i0->hidden = i1->hidden = 0; i0->gw = i1->gw = 2; i0->gh = i1->gh = 1;
+  #define AT(u, v) MAKELPARAM(G.canvas.left + lroundf((u) * ppu), G.canvas.top + lroundf((v) * ppu))
+  for (int on = 0; on < 2; on++) {
+    i0->sx = i0->sy = i1->sx = i1->sy = 5; i0->x = 13; i0->y = 10; i1->x = 40; i1->y = 17; select_only(0); select_toggle(1); layout();
+    float ppu = rw(G.canvas) / CW; assert(click_at(G.snapr.left + 5, G.snapr.top + 5) == 703);
+    if (on) wndproc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(G.snapr.left + 5, G.snapr.top + 5));
+    assert(G.snap == on && nsel() == 2);
+    G.drag = 1; G.sel = 1; G.moved = 0; G.dox = G.doy = 0; wndproc(NULL, WM_MOUSEMOVE, 0, AT(74, 52));   // i1 to 74, 52: the box to 47, 45
+    assert(i0->x == (on ? 48 : 47) && i0->y == (on ? 46 : 45) && i1->x - i0->x == 27 && i1->y - i0->y == 7);
+    select_only(0); G.drag = 2; wndproc(NULL, WM_MOUSEMOVE, 0, AT(i0->x + 28.7f, i0->y + 0.5f));
+    assert(fabsf(2 * i0->sx - (on ? 28 : 28.7f)) < 0.3f && fabsf(i0->sy - (on ? 2 : 1)) < 0.3f);   // not flattened to nothing
+    G.drag = 0;
+  }
+  assert(save_cfg_to(f, 1)); G.snap = 0; load_cfg(f, 0); assert(!G.snap); load_cfg(f, 1); assert(G.snap);   // remembered, but not by layout files
   _wremove(f); puts("OK");
 }
