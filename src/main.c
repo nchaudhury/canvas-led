@@ -82,15 +82,23 @@ typedef struct {
 typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; } Pose;   // an item's placement, by key
 // One preset: every setting that belongs to an effect. Each effect has NPRE of them and comes back with the one last used.
 #define NPRE 4
-typedef struct { float speed, bright; uint32_t c1, c2; int rainbow, ang, flip; float px, py; } Look;   // ang: degrees, 0 right, 90 up; px, py: the point Ripple and Spin radiate from, 0..1
+typedef struct { float speed, bright; uint32_t c1, c2; int rainbow, ang, flip; float px, py, size, fade; } Look;   // size, fade: see FX_SIZE, FX_FADE; ang: degrees, 0 right, 90 up; px, py: the point Ripple and Spin radiate from, 0..1
 // Undo step: every setting plus the placement of every item, taken just before a change.
 typedef struct { int effect, fps, slot[NFX]; Look look[NFX][NPRE]; int n; Pose *p; int load; } Snap;   // load: taken before a layout file was loaded
 #define NUNDO 64
 
 static const wchar_t *FX_NAME[NFX] = {L"Solid", L"Wave", L"Sweep", L"Breathe", L"Cycle", L"Comet", L"Ripple", L"Spin", L"Twinkle", L"Fire"};
-static const uint8_t FX_COLORS[NFX] = {1, 0, 2, 1, 0, 1, 2, 0, 1, 0};   // how many of the two colors each effect uses
+static const uint8_t FX_COLORS[NFX] = {1, 0, 2, 2, 0, 2, 2, 0, 2, 0};   // how many of the two colors each effect uses (Wave: both, once its switch is on)
+static const uint8_t FX_BACK[NFX] = {[BREATHE] = 1, [COMET] = 1, [TWINKLE] = 1};   // color 2 is the background, black unless chosen
+// Two more sliders whose meaning depends on the effect, in canvas units or percent. No label: the effect has no such slider.
+typedef struct { const wchar_t *label; float min, max, def; const wchar_t *unit; } Knob;
+static const Knob FX_SIZE[NFX] = {[WAVE] = {L"Length", 60, 1000, 362, L""}, [COMET] = {L"Size", 0, 50, 0, L"%"}, [RIPPLE] = {L"Spacing", 20, 400, 80, L""},
+                                  [TWINKLE] = {L"Size", 4, 60, 4, L""}, [FIRE] = {L"Width", 10, 120, 35, L""}};
+static const Knob FX_FADE[NFX] = {[WAVE] = {L"Saturation", 0, 100, 100, L"%"}, [SWEEP] = {L"Blend", 1, 100, 4, L"%"}, [BREATHE] = {L"Minimum", 0, 90, 0, L"%"},
+                                  [CYCLE] = {L"Saturation", 0, 100, 100, L"%"}, [COMET] = {L"Fade", 5, 100, 45, L"%"}, [RIPPLE] = {L"Ring width", 10, 100, 100, L"%"},
+                                  [SPIN] = {L"Saturation", 0, 100, 100, L"%"}, [TWINKLE] = {L"Density", 5, 100, 25, L"%"}, [FIRE] = {L"Height", 25, 200, 100, L"%"}};
 static const uint8_t FX_ANGLE[NFX] = {[WAVE] = 1, [SWEEP] = 1, [COMET] = 1, [FIRE] = 1};   // moves in a direction, Look.ang
-static const wchar_t *FX_FLIP[NFX] = {[SWEEP] = L"One way", [CYCLE] = L"Reverse", [RIPPLE] = L"Reverse", [SPIN] = L"Reverse"};   // what Look.flip does to it
+static const wchar_t *FX_FLIP[NFX] = {[WAVE] = L"Two colors", [SWEEP] = L"One way", [CYCLE] = L"Reverse", [RIPPLE] = L"Reverse", [SPIN] = L"Reverse"};   // what Look.flip does to it
 
 static struct {
   HWND hwnd; float s; int W, H;
@@ -99,7 +107,7 @@ static struct {
   Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
   int sel, drag, slider, hover, list_first, full, tracking, was_sel, moved, in_list; float dox, doy;   // in_list: the selection was last made in the device list, so Up/Down walk it
   Item *blink; DWORD blink_at;          // device just clicked on the canvas: it flashes blue while every other LED is off
-  RECT top, panel, info, canvas, fxr[NFX], slotr[NPRE], spd, brt, fpsr, pxr, pyr, angr, flipr, colr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, asbtn, loadbtn;
+  RECT top, panel, info, canvas, fxr[NFX], slotr[NPRE], spd, brt, fpsr, pxr, pyr, sizer, fader, angr, flipr, colr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, asbtn, loadbtn;
   RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 0 = closed), its HSV
   int y_cap_fx, y_cap_dev, row_h;
   Pose saved[MAX_SAVED]; int nsaved;
@@ -148,7 +156,7 @@ static float noise(float x, float y) {   // smooth random field in 0..1, one bum
 
 static void fx_defaults(void) {   // also what layouts from before these settings look like: Wave then leaned 16 degrees down
   memset(G.slot, 0, sizeof G.slot); memset(G.t, 0, sizeof G.t);
-  for (int e = 0; e < NFX; e++) for (int i = 0; i < NPRE; i++) G.look[e][i] = (Look){1, 1, 0x00e5ff, 0xff2d95, 0, e == WAVE ? 344 : e == FIRE ? 90 : 0, 0, 0.5f, 0.5f};
+  for (int e = 0; e < NFX; e++) for (int i = 0; i < NPRE; i++) G.look[e][i] = (Look){1, 1, 0x00e5ff, FX_BACK[e] ? 0 : 0xff2d95, 0, e == WAVE ? 344 : e == FIRE ? 90 : 0, 0, 0.5f, 0.5f, FX_SIZE[e].def, FX_FADE[e].def};
 }
 
 // One function drives the preview, the hardware and the tiles: color of effect e at canvas point (u,v) in [0,1], time t.
@@ -158,28 +166,31 @@ static uint32_t fx(int e, float u, float v, float t) {
   if (deg != l->ang) { deg = l->ang; co = cosf(deg * 0.0174533f); si = sinf(deg * 0.0174533f); }
   uint32_t c = l->rainbow ? hue(t * 0.05f) : l->c1;
   float x = (u - 0.5f) * CW, y = (v - 0.5f) * CH, along = x * co - y * si, across = x * si + y * co;   // canvas units from the middle
-  float a = along / (fabsf(co) * CW + fabsf(si) * CH) + 0.5f, r = l->flip ? -t : t;   // a: 0..1 from where the effect enters the canvas to where it leaves
+  float a = along / (fabsf(co) * CW + fabsf(si) * CH) + 0.5f, r = l->flip ? -t : t, w = l->fade / 100.f;   // a: 0..1 from where the effect enters the canvas to where it leaves
   switch (e) {
   case SOLID: return c;
-  case WAVE: return hue(along / 362.f - t * 0.25f);
+  case WAVE: { float p = along / l->size - t * 0.25f; return mix(l->flip ? mix(c, l->c2, fabsf(fr(p) * 2 - 1)) : hue(p), 0xffffff, w); }
   case SWEEP: {   // an edge between the colors: back and forth, or one way with the colors taking turns
-    float w = t * 0.4f, h = fr(w * 0.5f), p = l->flip ? fr(w) : fabsf(h * 2.f - 1.f);
-    float k = clampf((p * 1.1f - 0.05f - a) / 0.04f + 0.5f, 0, 1);
+    float q = t * 0.4f, h = fr(q * 0.5f), p = l->flip ? fr(q) : fabsf(h * 2.f - 1.f), m = fmaxf(0.05f, w / 2);   // m: how far the edge runs past the canvas, so it clears it
+    float k = clampf((p * (1 + 2 * m) - m - a) / w + 0.5f, 0, 1);
     return mix(c, l->c2, l->flip && h >= 0.5f ? 1 - k : k);
   }
-  case BREATHE: return dim(c, 0.5f - 0.5f * cosf(t * 2.2f));
-  case COMET: { float k = clampf(1 - fr(t * 0.35f - a) / 0.45f, 0, 1); return dim(c, k * k); }   // a bright head with a fading tail
-  case RIPPLE: { float i = (u - l->px) * CW, j = (v - l->py) * CH; return mix(c, l->c2, fabsf(fr(sqrtf(i * i + j * j) / 80.f - r * 0.4f) * 2 - 1)); }
-  case SPIN: return hue(atan2f((v - l->py) * CH, (u - l->px) * CW) / 6.2832f - r * 0.25f);
-  case TWINKLE: {   // each 4-unit cell lights up for a quarter of its own cycle
-    uint32_t n = rnd((int)(u * CW / 4), (int)(v * CH / 4));
-    return dim(c, 1 - 8 * fabsf(fr(t * (0.2f + (n & 255) / 1024.f) + (n >> 8) / 256.f) - 0.5f));
+  case BREATHE: return mix(c, l->c2, w + (1 - w) * (0.5f - 0.5f * cosf(t * 2.2f)));
+  case COMET: { float k = clampf(1 - (fr(t * 0.35f - a) - l->size / 100.f) / w, 0, 1); return mix(c, l->c2, k * k); }   // a bright head with a fading tail
+  case RIPPLE: {
+    float i = (u - l->px) * CW, j = (v - l->py) * CH, k = fabsf(fr(sqrtf(i * i + j * j) / l->size - r * 0.4f) * 2 - 1);
+    return mix(c, l->c2, clampf(1 - (1 - k) / w, 0, 1));
+  }
+  case SPIN: return mix(hue(atan2f((v - l->py) * CH, (u - l->px) * CW) / 6.2832f - r * 0.25f), 0xffffff, w);
+  case TWINKLE: {   // each cell lights up for its share (w) of its own cycle
+    uint32_t n = rnd((int)(u * CW / l->size), (int)(v * CH / l->size));
+    return mix(c, l->c2, clampf(1 - 2 / w * fabsf(fr(t * (0.2f + (n & 255) / 1024.f) + (n >> 8) / 256.f) - 0.5f), 0, 1));
   }
   case FIRE: {   // rising noise that cools along the direction: white-yellow, orange, red, black
-    float h = clampf(noise(across / 35.f, a * 3 - t * 1.6f) * 0.9f + 0.52f - a * 1.05f, 0, 1) * 3;
+    float h = clampf(noise(across / l->size, a * 3 - t * 1.6f) * 0.9f + 0.52f - a * 1.05f / w, 0, 1) * 3;
     return RGB3((int)(clampf(h * 1.3f, 0, 1) * 255), (int)(clampf(h - 1, 0, 1) * 200), (int)(clampf(h - 2.2f, 0, 1) * 120));
   }
-  default: return hue(r * 0.08f);
+  default: return mix(hue(r * 0.08f), 0xffffff, w);
   }
 }
 
@@ -216,7 +227,7 @@ static void default_scale(Item *it) {
 // ---------------------------------------------------------------- persistence
 // canvas-led.cfg, tab separated:  effect|speed|bright|c1|c2|rainbow <v>
 //   (those describe the effect in use; alone, as in older files, they set every preset of every effect)
-//   preset <effect> <slot> <last used> <speed bright c1 c2 rainbow angle flip px py t>   (t: the moment a preset at speed 0 stands still at)
+//   preset <effect> <slot> <last used> <speed bright c1 c2 rainbow angle flip px py t size fade>   (t: the moment a preset at speed 0 stands still at)
 //   item  <x> <y> <sx> <sy> <rot> [<hidden>] <key>   (hidden is absent in older files)
 //   shape <key> <name> <w> <h> <x,y x,y ...>      (LED coords in physical order)
 //   file  <edited> <path>                         (canvas-led.cfg only: the layout file that was open)
@@ -249,7 +260,7 @@ static int save_cfg_to(const wchar_t *path, int own) {   // own: canvas-led.cfg,
   fprintf(f, "effect\t%d\nspeed\t%.3f\nbright\t%.3f\nc1\t%06x\nc2\t%06x\nrainbow\t%d\nfps\t%d\n", G.effect, cur()->speed, cur()->bright, cur()->c1, cur()->c2, cur()->rainbow, G.fps);
   for (int e = 0; e < NFX; e++) for (int i = 0; i < NPRE; i++) {
     const Look *l = &G.look[e][i];
-    fprintf(f, "preset\t%d\t%d\t%d\t%.3f %.3f %06x %06x %d %d %d %.3f %.3f %.6f\n", e, i, G.slot[e] == i, l->speed, l->bright, l->c1, l->c2, l->rainbow, l->ang, l->flip, l->px, l->py, l->speed ? 0 : G.t[e][i]);
+    fprintf(f, "preset\t%d\t%d\t%d\t%.3f %.3f %06x %06x %d %d %d %.3f %.3f %.6f %.0f %.0f\n", e, i, G.slot[e] == i, l->speed, l->bright, l->c1, l->c2, l->rainbow, l->ang, l->flip, l->px, l->py, l->speed ? 0 : G.t[e][i], l->size, l->fade);
   }
   for (int i = 0; i < G.nsaved; i++)
     fprintf(f, "item\t%.2f\t%.2f\t%.3f\t%.3f\t%d\t%d\t%s\n", G.saved[i].x, G.saved[i].y, G.saved[i].sx, G.saved[i].sy, G.saved[i].rot, G.saved[i].hidden, G.saved[i].key);
@@ -283,12 +294,15 @@ static void load_cfg(const wchar_t *path, int own) {
     else if (!strcmp(v[0], "speed")) { float k = clampf((float)atof(v[1]), 0, 3.f); EVERY_LOOK(l->speed = k) }
     else if (!strcmp(v[0], "bright")) { float k = clampf((float)atof(v[1]), 0, 1); EVERY_LOOK(l->bright = k) }
     else if (!strcmp(v[0], "c1")) { uint32_t c = strtoul(v[1], NULL, 16) & 0xffffff; EVERY_LOOK(l->c1 = c) }
-    else if (!strcmp(v[0], "c2")) { uint32_t c = strtoul(v[1], NULL, 16) & 0xffffff; EVERY_LOOK(l->c2 = c) }
+    else if (!strcmp(v[0], "c2")) { uint32_t c = strtoul(v[1], NULL, 16) & 0xffffff; EVERY_LOOK(if (!FX_BACK[e]) l->c2 = c) }
     else if (!strcmp(v[0], "rainbow")) { int on = atoi(v[1]) != 0; EVERY_LOOK(l->rainbow = on) }
     else if (!strcmp(v[0], "preset") && n == 5) {
       int e = atoi(v[1]), i = atoi(v[2]); Look l; float t;
-      if (e < 0 || e >= NFX || i < 0 || i >= NPRE || sscanf(v[4], "%f %f %x %x %d %d %d %f %f %f", &l.speed, &l.bright, &l.c1, &l.c2, &l.rainbow, &l.ang, &l.flip, &l.px, &l.py, &t) != 10) continue;
-      G.look[e][i] = (Look){clampf(l.speed, 0, 3), clampf(l.bright, 0, 1), l.c1 & 0xffffff, l.c2 & 0xffffff, l.rainbow != 0, mini(maxi(l.ang, 0), 360), l.flip != 0, clampf(l.px, 0, 1), clampf(l.py, 0, 1)};
+      if (e < 0 || e >= NFX || i < 0 || i >= NPRE) continue;
+      const Knob *a = &FX_SIZE[e], *b = &FX_FADE[e];
+      if (sscanf(v[4], "%f %f %x %x %d %d %d %f %f %f %f %f", &l.speed, &l.bright, &l.c1, &l.c2, &l.rainbow, &l.ang, &l.flip, &l.px, &l.py, &t, &l.size, &l.fade) != 12) continue;
+      G.look[e][i] = (Look){clampf(l.speed, 0, 3), clampf(l.bright, 0, 1), l.c1 & 0xffffff, l.c2 & 0xffffff, l.rainbow != 0, mini(maxi(l.ang, 0), 360), l.flip != 0,
+                            clampf(l.px, 0, 1), clampf(l.py, 0, 1), clampf(l.size, a->min, a->max), clampf(l.fade, b->min, b->max)};
       G.t[e][i] = clampf(t, 0, 1e6f); if (atoi(v[3])) G.slot[e] = i;
     }
     else if (!strcmp(v[0], "fps")) G.fps = maxi(10, mini(atoi(v[1]), 144));
@@ -788,14 +802,15 @@ static void layout(void) {
   for (int i = 0; i < NPRE; i++) SetRect(&G.slotr[i], x + w - (NPRE - i) * S(28) + S(4), y - S(1), x + w - (NPRE - 1 - i) * S(28), y + S(21));
   G.y_cap_fx = y; y += S(30);
   for (int i = 0; i < NFX; i++) { int tx = x + i % 5 * (tw + g), ty = y + i / 5 * S(70); SetRect(&G.fxr[i], tx, ty, tx + tw, ty + S(64)); }
-  y += (NFX + 4) / 5 * S(70) + S(8); SetRect(&G.colr, x, y, x + w, y + S(36)); y += S(36);
-  SetRect(&G.sw2, x + w - S(44), G.colr.top + S(6), x + w, G.colr.bottom - S(6));
+  y += (NFX + 4) / 5 * S(70) + S(8); SetRect(&G.colr, x, y, x + w, y + S(34)); y += S(34);
+  SetRect(&G.sw2, x + w - S(44), G.colr.top + S(5), x + w, G.colr.bottom - S(5));
   SetRect(&G.sw1, G.sw2.left - S(52), G.sw2.top, G.sw2.left - S(8), G.sw2.bottom);
-  SetRect(&G.rbw, x, y, x + w, y + S(36)); y += S(40);
+  SetRect(&G.rbw, x, y, x + w, y + S(32)); y += S(34);
   // the settings only some effects have come last, so the others never move
-  RECT *sl[6] = {&G.spd, &G.brt, &G.fpsr, &G.angr, &G.pxr, &G.pyr}; int pt = G.effect == RIPPLE || G.effect == SPIN, has[6] = {1, 1, 1, FX_ANGLE[G.effect], pt, pt};
-  for (int i = 0; i < 6; i++) { SetRectEmpty(sl[i]); if (has[i]) { SetRect(sl[i], x + S(86), y + S(8), x + w - S(58), y + S(26)); y += S(34); } }
-  SetRectEmpty(&G.flipr); if (FX_FLIP[G.effect]) { SetRect(&G.flipr, x, y, x + w, y + S(36)); y += S(36); }
+  int e = G.effect, pt = e == RIPPLE || e == SPIN, has[8] = {1, 1, 1, !!FX_SIZE[e].label, !!FX_FADE[e].label, FX_ANGLE[e], pt, pt};
+  RECT *sl[8] = {&G.spd, &G.brt, &G.fpsr, &G.sizer, &G.fader, &G.angr, &G.pxr, &G.pyr};
+  for (int i = 0; i < 8; i++) { SetRectEmpty(sl[i]); if (has[i]) { SetRect(sl[i], x + S(86), y + S(6), x + w - S(58), y + S(24)); y += S(30); } }
+  SetRectEmpty(&G.flipr); if (FX_FLIP[e]) { SetRect(&G.flipr, x, y, x + w, y + S(32)); y += S(32); }
   y += S(14); G.y_cap_dev = y; y += S(42);
   SetRect(&G.list, x - S(10), y, x + w + S(10), G.panel.bottom - S(10));
   G.row_h = maxi(rh(G.list) / maxi(rh(G.list) / S(30), 1), S(30));   // whole rows that fill the list
@@ -811,7 +826,7 @@ static void layout(void) {
 }
 static int list_rows(void) { return maxi(rh(G.list) / G.row_h, 1); }
 static int resizable(void) { return G.sel >= 0 && G.net.items[G.sel].lmax > G.net.items[G.sel].lmin; }
-static int uses_color(int i) { return i < FX_COLORS[G.effect]; }   // does the effect use color i (0 or 1)?
+static int uses_color(int i) { return i < (G.effect == WAVE && cur()->flip ? 2 : FX_COLORS[G.effect]); }   // does the effect use color i (0 or 1)?
 static RECT swatch1(void) { return uses_color(1) ? G.sw1 : G.sw2; }   // color 1 takes the right edge when it is alone
 static RECT handle_px(RECT r) {  // grab area of the resize corner; never more than the item's bottom-right quarter
   return (RECT){maxi(r.left + rw(r) / 2, r.right - S(12)), maxi(r.top + rh(r) / 2, r.bottom - S(12)), r.right + S(6), r.bottom + S(6)};
@@ -940,7 +955,7 @@ static uint32_t thumb(int i, float u, float v) {   // a still of effect i; what 
   case 0: return look(i)->c1;
   case 1: return hue(u * 0.8f + v * 0.4f);
   case 2: return mix(look(i)->c1, look(i)->c2, clampf((0.5f - u) / 0.08f + 0.5f, 0, 1));
-  case 3: return dim(look(i)->c1, 0.5f - 0.5f * cosf(u * 6.2832f));
+  case 3: return mix(look(i)->c1, look(i)->c2, 0.5f - 0.5f * cosf(u * 6.2832f));
   case CYCLE: return hue(floorf(u * 5) / 5);
   default: return fx(i, u, v, 2.3f);
   }
@@ -980,7 +995,7 @@ static void paint_picker(void) {
   }
   swprintf(b, 32, L"#%06X", cur);
   txtr(G.f_ui, C_TEXT, G.hexr, b, 0);
-  txtr(G.f_small, C_DIM, G.hexr, G.pick == 1 ? L"Color 1" : L"Color 2", DT_RIGHT);
+  txtr(G.f_small, C_DIM, G.hexr, G.pick == 1 ? L"Color 1" : FX_BACK[G.effect] ? L"Background" : L"Color 2", DT_RIGHT);
 }
 
 static void paint_panel(void) {
@@ -1013,6 +1028,9 @@ static void paint_panel(void) {
   swprintf(b, 160, L"%.1f\x00d7", cur()->speed); setting(G.spd, cur()->speed / 3.f, 200, L"Speed", b);
   swprintf(b, 160, L"%d%%", (int)(cur()->bright * 100 + .5f)); setting(G.brt, cur()->bright, 201, L"Brightness", b);
   swprintf(b, 160, L"%d fps", G.fps); setting(G.fpsr, (G.fps - 10) / 134.f, 203, L"Frame rate", b);
+  const Knob *kn = &FX_SIZE[G.effect], *kf = &FX_FADE[G.effect];
+  if (kn->label) { swprintf(b, 160, L"%.0f%ls", cur()->size, kn->unit); setting(G.sizer, (cur()->size - kn->min) / (kn->max - kn->min), 207, kn->label, b); }
+  if (kf->label) { swprintf(b, 160, L"%.0f%ls", cur()->fade, kf->unit); setting(G.fader, (cur()->fade - kf->min) / (kf->max - kf->min), 208, kf->label, b); }
   if (!IsRectEmpty(&G.angr)) { swprintf(b, 160, L"%d\x00b0", cur()->ang); setting(G.angr, cur()->ang / 360.f, 206, L"Direction", b); }
   if (!IsRectEmpty(&G.pxr)) {
     swprintf(b, 160, L"%d%%", (int)(cur()->px * 100 + .5f)); setting(G.pxr, cur()->px, 204, L"Center X", b);
@@ -1087,7 +1105,7 @@ static int item_at(POINT p) {   // the selected device if it is under the pointe
   return at;
 }
 static RECT *slider_px(int id) {
-  static RECT none, *r[7] = {&G.spd, &G.brt, &none, &G.fpsr, &G.pxr, &G.pyr, &G.angr}; return r[id - 200];
+  static RECT none, *r[9] = {&G.spd, &G.brt, &none, &G.fpsr, &G.pxr, &G.pyr, &G.angr, &G.sizer, &G.fader}; return r[id - 200];
 }
 static int hit(int x, int y) {
   POINT p = {x, y};
@@ -1103,7 +1121,7 @@ static int hit(int x, int y) {
   if (PtInRect(&G.asbtn, p)) return 702;
   for (int i = 0; i < NFX; i++) if (PtInRect(&G.fxr[i], p)) return 100 + i;
   for (int i = 0; i < NPRE; i++) if (PtInRect(&G.slotr[i], p)) return 120 + i;
-  for (int i = 200; i <= 206; i++) { RECT r = *slider_px(i); if (!IsRectEmpty(&r)) { InflateRect(&r, S(8), S(6)); if (PtInRect(&r, p)) return i; } }
+  for (int i = 200; i <= 208; i++) { RECT r = *slider_px(i); if (!IsRectEmpty(&r)) { InflateRect(&r, S(8), S(6)); if (PtInRect(&r, p)) return i; } }
   RECT s0 = swatch1();
   if (uses_color(0) && PtInRect(&s0, p)) return 300;
   if (uses_color(1) && PtInRect(&G.sw2, p)) return 301;
@@ -1123,6 +1141,8 @@ static void set_slider(int id, int x) {
   RECT r = *slider_px(id); float k = clampf((float)(x - r.left) / rw(r), 0, 1);
   if (id == 200) cur()->speed = k < 0.02f ? 0 : 3.f * k; else if (id == 201) cur()->bright = k; else if (id == 204) cur()->px = k; else if (id == 205) cur()->py = k;
   else if (id == 206) { int d = (int)(360 * k + .5f), m = (d + 22) / 45 * 45; cur()->ang = (abs(d - m) < 4 ? m : d); }   // drawn to the eighths of a turn; the wheel reaches every degree
+  else if (id == 207) cur()->size = roundf(FX_SIZE[G.effect].min + k * (FX_SIZE[G.effect].max - FX_SIZE[G.effect].min));
+  else if (id == 208) cur()->fade = roundf(FX_FADE[G.effect].min + k * (FX_FADE[G.effect].max - FX_FADE[G.effect].min));
   else G.fps = 10 + (int)(134 * k + .5f);
   mark_dirty();
 }
@@ -1264,7 +1284,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     SetWindowPos(hwnd, NULL, r->left, r->top, rw(*r), rh(*r), SWP_NOZORDER | SWP_NOACTIVATE);
     layout(); redraw(); return 0;
   }
-  case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){S(860), S(632)}; return 0;
+  case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize = (POINT){S(860), S(656)}; return 0;
   case WM_ERASEBKGND: return 1;
   case WM_PAINT: {
     PAINTSTRUCT ps; HDC dc = BeginPaint(hwnd, &ps);
@@ -1306,10 +1326,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (h == 299 + was) { redraw(); return 0; }
     }
     if (h == 1 || h == 500 || h >= 1000) G.in_list = h >= 1000 && h < 2000;
-    if ((h >= 100 && h <= 206) || h == 302 || h == 303 || h == 400 || h == 403 || h == 500 || h >= 2000) checkpoint(0);
+    if ((h >= 100 && h <= 208) || h == 302 || h == 303 || h == 400 || h == 403 || h == 500 || h >= 2000) checkpoint(0);
     if (h >= 100 && h < 100 + NFX) { G.effect = h - 100; mark_dirty(); layout(); }
     else if (h >= 120 && h < 120 + NPRE) { G.slot[G.effect] = h - 120; mark_dirty(); }
-    else if (h >= 200 && h <= 206) { G.slider = h; SetCapture(hwnd); set_slider(h, x); }
+    else if (h >= 200 && h <= 208) { G.slider = h; SetCapture(hwnd); set_slider(h, x); }
     else if (h == 300 || h == 301) { checkpoint(0); G.pick = h - 299; pick_sync(); }
     else if (h == 600 || h == 601) { G.drag = 10 + h - 600; SetCapture(hwnd); pick_at(x, y); }
     else if (h >= 610 && h < 618) { pick_set(PRESET[h - 610]); pick_sync(); }

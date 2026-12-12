@@ -35,6 +35,18 @@ int main(void) {
     int d = 0; for (float u = 0.05f; u < 1; u += 0.1f) { look(e)->flip = 0; uint32_t c = fx(e, u, 0.3f, 2.1f); look(e)->flip = 1; d = maxi(d, far_apart(c, fx(e, u, 0.3f, 2.1f))); }
     assert(d > 60);
   }
+  fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
+  look(COMET)->size = 30; look(COMET)->fade = 10;   // a thick head and a short tail
+  assert(at(COMET, 0.25f, 0.5f / 0.35f) == 0xffffff && light(at(COMET, 0.15f, 0.5f / 0.35f)) < 400 && at(COMET, 0.05f, 0.5f / 0.35f) == 0);
+  look(SWEEP)->flip = 1;   // however soft the edge, each pass ends on a single color
+  for (float b = 1; b <= 100; b += 9) { look(SWEEP)->fade = b; assert(light(at(SWEEP, 1, 2.499f)) > 750 && light(at(SWEEP, 0, 2.501f)) > 750); }
+  look(TWINKLE)->c2 = 0x0000ff; look(TWINKLE)->fade = 5; int back = 0;
+  for (float u = 0; u < 1; u += 0.02f) back += fx(TWINKLE, u, 0.5f, 3) == 0x0000ff;
+  assert(back > 40);   // mostly background
+  look(RIPPLE)->fade = 10; int dark = 0; for (float u = 0; u < 1; u += 0.01f) dark += fx(RIPPLE, u, 0.5f, 3) == 0;
+  assert(dark > 80);   // thin rings
+  look(CYCLE)->fade = 0; assert(fx(CYCLE, 0, 0, 3) == 0xffffff);
+  look(BREATHE)->fade = 50; for (float t = 0; t < 5; t += 0.1f) assert(light(fx(BREATHE, 0, 0, t)) > 370);
   fx_defaults(); EVERY_LOOK(l->px = 0.25f; l->py = 0.75f)   // a moved center: rings are even around it, and Spin's opposite sides are half the spectrum apart
   for (float t = 0; t < 5; t += 0.3f) for (float o = 0.02f; o < 0.25f; o += 0.05f) {
     assert(far_apart(fx(RIPPLE, 0.25f - o, 0.75f, t), fx(RIPPLE, 0.25f + o, 0.75f, t)) < 4);
@@ -42,17 +54,17 @@ int main(void) {
   }
   // layout files: settings come back, bad values are clamped, a file without them resets to the defaults
   wchar_t f[MAX_PATH + 32]; cfg_path(f, L"test_fx.cfg");
-  fx_defaults(); G.effect = FIRE; G.slot[WAVE] = 2; G.slot[FIRE] = 3; G.fps = 60; *look(WAVE) = (Look){0, 0.5f, 0x123456, 0xabcdef, 1, 37, 1, 0.25f, 1}; G.t[WAVE][2] = 12.345; G.t[FIRE][3] = 7;
+  fx_defaults(); G.effect = FIRE; G.slot[WAVE] = 2; G.slot[FIRE] = 3; G.fps = 60; *look(WAVE) = (Look){0, 0.5f, 0x123456, 0xabcdef, 1, 37, 1, 0.25f, 1, 500, 40}; G.t[WAVE][2] = 12.345; G.t[FIRE][3] = 7;
   Snap a, b; snap_take(&a);
   assert(save_cfg_to(f, 0)); fx_defaults(); G.effect = 0; load_cfg(f, 0); snap_take(&b);
   assert(snap_eq(&a, &b) && look(WAVE)->ang == 37 && G.look[WAVE][0].ang == 344);          // each effect returns to its last used preset
   assert(fabs(G.t[WAVE][2] - 12.345) < 1e-5 && G.t[FIRE][3] == 0);                         // speed 0 comes back at the moment it stopped
   FILE *o = _wfopen(f, L"w");   // version 0.4: one set of settings, which every preset starts from
   fputs("effect\t1\nspeed\t2\nbright\t0.5\nc1\tff8800\nc2\t00ff00\nrainbow\t1\nfps\t30\n", o); fclose(o); load_cfg(f, 0);
-  EVERY_LOOK(assert(l->speed == 2 && l->bright == 0.5f && l->c1 == 0xff8800 && l->c2 == 0x00ff00 && l->rainbow && l->ang == (e == WAVE ? 344 : e == FIRE ? 90 : 0) && !l->flip && l->px == 0.5f && !G.slot[e]))
+  EVERY_LOOK(assert(l->speed == 2 && l->bright == 0.5f && l->c1 == 0xff8800 && l->c2 == (FX_BACK[e] ? 0 : 0x00ff00) && l->size == FX_SIZE[e].def && l->fade == FX_FADE[e].def && l->rainbow && l->ang == (e == WAVE ? 344 : e == FIRE ? 90 : 0) && !l->flip && l->px == 0.5f && !G.slot[e]))
   o = _wfopen(f, L"w");
-  fputs("effect\t1\npreset\t1\t3\t1\t-1 nan 1ffffff 0 9 999 9 nan 7 nan\npreset\t10\t0\t1\t1 1 0 0 0 0 0 0 0 0\npreset\t-1\t0\t1\t1 1 0 0 0 0 0 0 0 0\npreset\t1\t4\t1\t1 1 0 0 0 0 0 0 0 0\npreset\t2\t1\t1\t1 1\n", o); fclose(o); load_cfg(f, 0);
-  Look want = {0, 0, 0xffffff, 0, 1, 360, 1, 0, 1};
+  fputs("effect\t1\npreset\t1\t3\t1\t-1 nan 1ffffff 0 9 999 9 nan 7 nan 0 -3\npreset\t10\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t-1\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t1\t4\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t2\t1\t1\t1 1\n", o); fclose(o); load_cfg(f, 0);
+  Look want = {0, 0, 0xffffff, 0, 1, 360, 1, 0, 1, 60, 0};
   assert(G.slot[WAVE] == 3 && !memcmp(look(WAVE), &want, sizeof want) && G.t[WAVE][3] == 0 && G.slot[SWEEP] == 0);   // clamped, and lines that make no sense are skipped
   _wremove(f); puts("OK");
 }

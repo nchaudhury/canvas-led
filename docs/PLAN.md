@@ -39,7 +39,7 @@
 ## Effects
 Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle and Fire.
 
-- Each effect has four presets, and comes back with the one last used. A preset holds speed (0 freezes the effect in place), brightness, two colors, rainbow, the direction in degrees, the center point and a reverse switch. The frame rate is shared.
+- Each effect has four presets, and comes back with the one last used. A preset holds speed (0 freezes the effect in place), brightness, two colors, rainbow, the direction in degrees, the center point, a switch (reverse, one way, two colors) and two more sliders, size and fade, whose meaning and range each effect sets in `FX_SIZE` and `FX_FADE`. The frame rate is shared.
 - There is no save step: a change goes straight into the selected preset and is stored with the layout.
 - Layouts from before presets set every preset of every effect, so they look the same after an upgrade.
 
