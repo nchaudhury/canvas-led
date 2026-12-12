@@ -71,6 +71,7 @@ typedef struct {
   float x, y, sx, sy;       // top-left of the rotated box in canvas units; size of one grid cell
   int rot;                  // quarter turns clockwise
   int hidden;               // off the canvas; its LEDs are driven black
+  int on;                   // selected; G.sel is the one selected last
   uint32_t own;             // its own static color; with OWN set it shows that instead of the effect
   int lab;                  // where the tag's text starts in name (skips "device: " on multi-zone devices)
   uint8_t *lm; int lw, lh;  // tag text as a coverage mask (NULL = render it on the next full paint)
@@ -114,6 +115,7 @@ static struct {
   int effect, fps, slot[NFX]; Look look[NFX][NPRE]; double t[NFX][NPRE]; LARGE_INTEGER qpf, last;   // slot: the preset each effect uses; t: its own clock, so a frozen one stays put
   Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
   int sel, drag, slider, hover, list_first, full, tracking, was_sel, moved, in_list; float dox, doy;   // in_list: the selection was last made in the device list, so Up/Down walk it
+  RECT box;                             // selection box being dragged out (G.drag 3), from the point dox, doy
   Item *blink; DWORD blink_at;          // device just clicked on the canvas: it flashes blue while every other LED is off
   RECT top, panel, info, canvas, fxr[NFX], slotr[NPRE], spd, brt, fpsr, pxr, pyr, sizer, fader, angr, flipr, colr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, asbtn, loadbtn;
   RECT pop, svr, hur, pre[8], hexr, folr, colbtn; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 3 + k: device k's own, 0 = closed), its HSV
@@ -223,18 +225,58 @@ static void clamp_item(Item *it) {
   float w, h; isize(it, &w, &h);
   it->x = fmaxf(0, fminf(it->x, CW - w)); it->y = fmaxf(0, fminf(it->y, CH - h));
 }
-static RECT item_px(const Item *it) {
-  float w, h, ppu = (G.canvas.right - G.canvas.left) / CW; isize(it, &w, &h);
-  RECT r = {G.canvas.left + lroundf(it->x * ppu), G.canvas.top + lroundf(it->y * ppu), 0, 0};
+static RECT box_px(float x, float y, float w, float h) {
+  float ppu = (G.canvas.right - G.canvas.left) / CW;
+  RECT r = {G.canvas.left + lroundf(x * ppu), G.canvas.top + lroundf(y * ppu), 0, 0};
   r.right = r.left + maxi(lroundf(w * ppu), 4); r.bottom = r.top + maxi(lroundf(h * ppu), 4);
   return r;
 }
+static RECT item_px(const Item *it) { float w, h; isize(it, &w, &h); return box_px(it->x, it->y, w, h); }
 static void default_scale(Item *it) {
   int big = maxi(it->gw, it->gh);
   it->sx = it->sy = big == 1 ? 10.f : fminf(5.f, 160.f / big);
 }
 
 SMALL_BEGIN
+// ---------------------------------------------------------------- selection
+#define EACH_SEL(it) for (Item *it = G.net.items; it < G.net.items + G.net.nitems; it++) if (it->on)
+static int nsel(void) { int n = 0; EACH_SEL(it) n++; return n; }
+static void select_only(int k) { EACH_SEL(it) it->on = 0; G.sel = k; if (k >= 0) G.net.items[k].on = 1; }
+static void select_toggle(int k) {
+  if ((G.net.items[k].on ^= 1)) G.sel = k;
+  else if (G.sel == k) { G.sel = -1; EACH_SEL(it) G.sel = (int)(it - G.net.items); }
+}
+static void hide_sel(void) {   // hides them all; shows them once all are hidden
+  int hide = 0; EACH_SEL(it) hide |= !it->hidden;
+  EACH_SEL(it) it->hidden = hide;
+}
+static int sel_box(float *x, float *y, float *w, float *h) {   // the box around the selected devices on the canvas; 0 = there are none
+  float x1 = -1e9f, y1 = -1e9f; int n = 0; *x = *y = 1e9f;
+  EACH_SEL(it) if (!it->hidden) { isize(it, w, h); *x = fminf(*x, it->x); *y = fminf(*y, it->y); x1 = fmaxf(x1, it->x + *w); y1 = fmaxf(y1, it->y + *h); n++; }
+  *w = x1 - *x; *h = y1 - *y; return n;
+}
+static void move_sel(float dx, float dy) {   // stops as one at the canvas edges, so the devices keep their arrangement
+  float x, y, w, h; if (!sel_box(&x, &y, &w, &h)) return;
+  dx = fmaxf(0, fminf(x + dx, CW - w)) - x; dy = fmaxf(0, fminf(y + dy, CH - h)) - y;
+  EACH_SEL(it) if (!it->hidden) { it->x += dx; it->y += dy; }
+}
+// Scales the devices and the gaps between them, keeping the point ox, oy still. All stop together at the first limit one reaches.
+static void scale_sel(float ox, float oy, float kx, float ky, int uniform) {
+  float x, y, w, h; if (!sel_box(&x, &y, &w, &h)) return;
+  float lox = 0, loy = 0, hix = CW / w, hiy = CH / h;
+  EACH_SEL(it) if (!it->hidden) {   // on a quarter turn the box's width spans the grid's rows
+    float a = it->rot & 1 ? it->sy : it->sx, b = it->rot & 1 ? it->sx : it->sy;
+    lox = fmaxf(lox, 0.2f / a); hix = fminf(hix, 60.f / a); loy = fmaxf(loy, 0.2f / b); hiy = fminf(hiy, 60.f / b);
+  }
+  kx = clampf(kx, fminf(lox, 1), fmaxf(hix, 1)); ky = clampf(ky, fminf(loy, 1), fmaxf(hiy, 1));   // never jumps when already past a limit
+  if (uniform) kx = ky = kx > 1 ? fminf(kx, ky) : fmaxf(kx, ky);
+  EACH_SEL(it) if (!it->hidden) {
+    it->x = ox + (it->x - ox) * kx; it->y = oy + (it->y - oy) * ky;
+    it->sx *= it->rot & 1 ? ky : kx; it->sy *= it->rot & 1 ? kx : ky;
+  }
+  move_sel(0, 0);
+}
+
 // ---------------------------------------------------------------- persistence
 // canvas-led.cfg, tab separated:  effect|speed|bright|c1|c2|rainbow <v>
 //   (those describe the effect in use; alone, as in older files, they set every preset of every effect)
@@ -589,7 +631,7 @@ static void adopt(Net *n) {
   for (int k = 0; k < G.net.nitems; k++) if (find_saved(G.net.items[k].key) >= 0) { fy = CH - 24; break; }
   for (int k = 0; k < G.net.nitems; k++) {
     Item *it = &G.net.items[k]; int i = find_saved(it->key);
-    if (!strcmp(it->key, G.sel_key)) G.sel = k;
+    if (!strcmp(it->key, G.sel_key)) select_only(k);
     if (i >= 0) put_pose(it, &G.saved[i]);
     else {
       float w, h; isize(it, &w, &h);
@@ -858,7 +900,7 @@ static void layout(void) {
   G.full = 1;
 }
 static int list_rows(void) { return maxi(rh(G.list) / G.row_h, 1); }
-static int resizable(void) { return G.sel >= 0 && G.net.items[G.sel].lmax > G.net.items[G.sel].lmin; }
+static int resizable(void) { return nsel() == 1 && G.net.items[G.sel].lmax > G.net.items[G.sel].lmin; }
 static int uses_color(int i) { return i < (G.effect == WAVE && cur()->flip ? 2 : FX_COLORS[G.effect]); }   // does the effect use color i (0 or 1)?
 static RECT swatch1(void) { return uses_color(1) ? G.sw1 : G.sw2; }   // color 1 takes the right edge when it is alone
 static RECT handle_px(RECT r) {  // grab area of the resize corner; never more than the item's bottom-right quarter
@@ -932,9 +974,9 @@ static void paint_canvas(void) {
   }
   int dot = maxi(S(1.5f), 1);
   for (int j = 20; j < CH; j += 20) for (int i = 20; i < CW; i += 20) blend(c.left + (int)(i * ppu) - dot / 2, c.top + (int)(j * ppu) - dot / 2, dot, dot, 0xffffff, 48);
-  // The selected device's LEDs go on top with a dark rim: lights at one spot always share a color, so they would merge.
+  // The selected devices' LEDs go on top with a dark rim: lights at one spot always share a color, so they would merge.
   for (int pass = 0; pass < 6; pass++) for (int q = 0; q < n; q++) {
-    Item *it = &G.net.items[q]; if (it->hidden || (pass >= 3 && (pass > 3) != (q == G.sel))) continue;
+    Item *it = &G.net.items[q]; if (it->hidden || (pass >= 3 && (pass > 3) != it->on)) continue;
     RECT r = item_px(it); int rad = mini(S(8), mini(rw(r), rh(r)) / 2);
     if (pass == 0) shade(r, rad);
     else if (pass == 1) rshape(r.left, r.top, rw(r), rh(r), rad, S(1), 0xffffff, q == hot ? 150 : 44);
@@ -943,14 +985,22 @@ static void paint_canvas(void) {
       led(c.left + (int)(x * ppu), c.top + (int)(y * ppu), pass == 4 ? d + 2 * S(1) : d, pass == 4 ? 0x0a0a0a : it->col[i], pass == 2);
     }
   }
-  for (int q = 0; q < n; q++) if (G.net.items[q].shown && q != G.sel && q != hot) paint_label(&G.net.items[q], 0);
-  if (hot >= 0 && hot != G.sel && !G.net.items[hot].hidden) paint_label(&G.net.items[hot], 0);
-  if (G.sel >= 0 && !G.net.items[G.sel].hidden) {
-    RECT r = item_px(&G.net.items[G.sel]); int rad = mini(S(8), mini(rw(r), rh(r)) / 2) + S(2);
+  for (int q = 0; q < n; q++) if (G.net.items[q].shown && !G.net.items[q].on && q != hot) paint_label(&G.net.items[q], 0);
+  if (hot >= 0 && !G.net.items[hot].on && !G.net.items[hot].hidden) paint_label(&G.net.items[hot], 0);
+  float bx, by, bw, bh; int ns = sel_box(&bx, &by, &bw, &bh);
+  EACH_SEL(it) if (!it->hidden) {
+    RECT r = item_px(it); int rad = mini(S(8), mini(rw(r), rh(r)) / 2) + S(2);
     InflateRect(&r, S(2), S(2));   // around the device, not over its LEDs
     rshape(r.left, r.top, rw(r), rh(r), rad, S(2), 0xffffff, 256);
+  }
+  if (ns) {
+    RECT r = box_px(bx, by, bw, bh); InflateRect(&r, S(2), S(2));
+    if (ns > 1) rshape(r.left, r.top, rw(r), rh(r), 0, S(1), 0xffffff, 150);
     disc(r.right - S(3), r.bottom - S(3), S(14), 0x111111); disc(r.right - S(3), r.bottom - S(3), S(10), 0xffffff);   // resize handle
-    paint_label(&G.net.items[G.sel], 1);
+  }
+  EACH_SEL(it) if (!it->hidden && (ns == 1 || it->shown)) paint_label(it, 1);
+  if (G.drag == 3 && !IsRectEmpty(&G.box)) {
+    rshape(G.box.left, G.box.top, rw(G.box), rh(G.box), 0, 0, 0xffffff, 40); rshape(G.box.left, G.box.top, rw(G.box), rh(G.box), 0, S(1), 0xffffff, 256);
   }
   if (G.slider == 204 || G.slider == 205 || G.hover == 204 || G.hover == 205) {   // where the effect radiates from, while it is being set
     int x = c.left + (int)(cur()->px * cw), y = c.top + (int)(cur()->py * ch);
@@ -1079,7 +1129,7 @@ static void paint_panel(void) {
   swprintf(b, 160, L"%d", n); txt(G.f_ui, C_DIM, x, G.y_cap_dev + S(14), w, S(20), b, DT_RIGHT);
   for (int r = 0; r < rows && G.list_first + r < n; r++) {
     int i = G.list_first + r, y = G.list.top + r * G.row_h, h = G.row_h - S(2); Item *it = &G.net.items[i];
-    if (i == G.sel || i == hot_item()) rrect(G.list.left, y, rw(G.list), h, S(6), i == G.sel ? C_HOT : C_RAISE);
+    if (it->on || i == hot_item()) rrect(G.list.left, y, rw(G.list), h, S(6), it->on ? C_HOT : C_RAISE);
     if (it->hidden) txt(G.f_icon, C_DIM, x, y, w, h, IC_HIDE, DT_RIGHT);
     else { swprintf(b, 160, L"%d", it->n); txt(G.f_small, C_DIM, x, y, w, h, b, DT_RIGHT); }
     txt(G.f_ui, it->hidden ? C_DIM : C_TEXT, x, y, w - S(40), h, it->name + it->lab, DT_END_ELLIPSIS);
@@ -1110,7 +1160,14 @@ static void paint_all(void) {
   if (G.file[0]) button(G.asbtn, 702, IC_SAVEAS, L"Save as");
   paint_panel();
   paint_canvas();
-  if (G.sel >= 0) {
+  int ns = nsel();
+  if (ns > 1) {
+    int leds = 0, vis = 0; EACH_SEL(it) { leds += it->n; vis += !it->hidden; }
+    swprintf(b, 160, L"%d devices", ns); txt(G.f_title, C_TEXT, G.info.left, G.info.top, G.hidebtn.left - S(16) - G.info.left, S(21), b, DT_END_ELLIPSIS);
+    swprintf(b, 160, L"%d LEDs \x00b7 drag, scroll or pull the corner to change them together", leds);
+    txt(G.f_small, C_DIM, G.info.left, G.info.top + S(21), G.hidebtn.left - S(16) - G.info.left, S(18), b, DT_END_ELLIPSIS);
+    button(G.hidebtn, 403, vis ? IC_HIDE : IC_SHOW, vis ? L"Hide" : L"Show");
+  } else if (ns) {
     Item *it = &G.net.items[G.sel]; int rs = resizable(), tw = (rs ? G.minus.left : G.colbtn.left) - S(16) - G.info.left;
     txt(G.f_title, C_TEXT, G.info.left, G.info.top, tw, S(21), it->name, DT_END_ELLIPSIS);
     swprintf(b, 160, L"%d LED%ls \x00b7 scale %.1f \x00d7 %.1f \x00b7 %d\x00b0", it->n, it->n == 1 ? L"" : L"s", it->sx, it->sy, it->rot * 90);
@@ -1124,15 +1181,19 @@ static void paint_all(void) {
       swprintf(b, 160, L"%d LEDs", it->n); txt(G.f_ui, C_TEXT, G.minus.right, G.minus.top, G.plus.left - G.minus.right, rh(G.minus), b, DT_CENTER);
     }
   } else if (G.net.nitems)
-    txt(G.f_small, C_DIM, G.info.left, G.info.top, rw(G.info), S(20), L"Drag to move \x00b7 Scroll to resize \x00b7 R to rotate \x00b7 H to hide \x00b7 Ctrl+Z to undo", DT_END_ELLIPSIS);
+    txt(G.f_small, C_DIM, G.info.left, G.info.top, rw(G.info), S(20), L"Drag to move \x00b7 Ctrl+click or drag a box to select several \x00b7 Scroll to resize \x00b7 R to rotate \x00b7 H to hide \x00b7 Ctrl+Z to undo", DT_END_ELLIPSIS);
   if (G.pick) paint_picker();   // last: it sits over the panel
 }
 
 // ---------------------------------------------------------------- input
+static int ctrl(void) { return GetKeyState(VK_CONTROL) < 0; }
 static int under(int k, POINT p) { RECT r = item_px(&G.net.items[k]); return !G.net.items[k].hidden && PtInRect(&r, p); }
-static int item_at(POINT p) {   // the selected device if it is under the pointer, else the one with the nearest LED
+static int item_at(POINT p) {   // a selected device if one is under the pointer, else the one with the nearest LED; with Ctrl always the nearest, so it can be added
   float best = 1e9f, ppu = rw(G.canvas) / CW; int at = -1;
-  if (G.sel >= 0 && under(G.sel, p)) return G.sel;
+  if (!ctrl()) {
+    if (G.sel >= 0 && under(G.sel, p)) return G.sel;
+    EACH_SEL(it) if (under((int)(it - G.net.items), p)) return (int)(it - G.net.items);
+  }
   for (int k = 0; k < G.net.nitems; k++) if (under(k, p)) {
     if (at < 0) at = k;   // a zone with no LEDs can still be picked
     for (int i = 0; i < G.net.items[k].n; i++) {
@@ -1166,13 +1227,14 @@ static int hit(int x, int y) {
   if (uses_color(1) && PtInRect(&G.sw2, p)) return 301;
   if (uses_color(0) && PtInRect(&G.rbw, p)) return 302;
   if (PtInRect(&G.flipr, p)) return 303;
-  if (G.sel >= 0 && PtInRect(&G.rotbtn, p)) return 400;
-  if (G.sel >= 0 && PtInRect(&G.hidebtn, p)) return 403;
-  if (G.sel >= 0 && PtInRect(&G.colbtn, p)) return 404;
+  int ns = nsel();   // Color and Rotate are for one device
+  if (ns == 1 && PtInRect(&G.rotbtn, p)) return 400;
+  if (ns && PtInRect(&G.hidebtn, p)) return 403;
+  if (ns == 1 && PtInRect(&G.colbtn, p)) return 404;
   if (resizable() && PtInRect(&G.minus, p)) return 401;
   if (resizable() && PtInRect(&G.plus, p)) return 402;
   if (PtInRect(&G.list, p)) { int i = G.list_first + (y - G.list.top) / G.row_h; return i < G.net.nitems ? 1000 + i : 0; }
-  if (G.sel >= 0 && !G.net.items[G.sel].hidden) { RECT hr = handle_px(item_px(&G.net.items[G.sel])); if (PtInRect(&hr, p)) return 500; }
+  float bx, by, bw, bh; if (sel_box(&bx, &by, &bw, &bh)) { RECT hr = handle_px(box_px(bx, by, bw, bh)); if (PtInRect(&hr, p)) return 500; }
   int k = item_at(p);
   return k >= 0 ? 2000 + k : PtInRect(&G.canvas, p) ? 1 : 0;
 }
@@ -1382,19 +1444,22 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     else if (h == 302) { cur()->rainbow = !cur()->rainbow; mark_dirty(); }
     else if (h == 303) { cur()->flip ^= 1; mark_dirty(); }
     else if (h == 400) transform(&G.net.items[G.sel], 1, 1);
-    else if (h == 403) { G.net.items[G.sel].hidden ^= 1; mark_dirty(); }
+    else if (h == 403) { hide_sel(); mark_dirty(); }
     else if (h == 500) {   // resize: remember where in the handle it was grabbed so the corner doesn't jump
-      Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW, w, hh; isize(it, &w, &hh);
+      float ppu = rw(G.canvas) / CW, bx, by, w, hh; sel_box(&bx, &by, &w, &hh);
       G.drag = 2; SetCapture(hwnd);
-      G.dox = (x - G.canvas.left) / ppu - (it->x + w); G.doy = (y - G.canvas.top) / ppu - (it->y + hh);
+      G.dox = (x - G.canvas.left) / ppu - (bx + w); G.doy = (y - G.canvas.top) / ppu - (by + hh);
     }
     else if (h == 401 || h == 402) resize_zone(&G.net.items[G.sel], (h == 401 ? -1 : 1) * (wp & MK_SHIFT ? 10 : 1));
+    else if (h >= 1000 && ctrl()) select_toggle(h % 1000);
     else if (h >= 2000) {
       Item *it = &G.net.items[h - 2000]; float ppu = rw(G.canvas) / CW;
-      G.was_sel = G.sel == h - 2000; G.moved = 0; G.sel = h - 2000; G.drag = 1; SetCapture(hwnd);
+      G.was_sel = it->on && nsel() == 1; G.moved = 0; G.drag = 1;
+      if (it->on) G.sel = h - 2000; else select_only(h - 2000);   // pressing one of several keeps them all, to drag them
+      SetCapture(hwnd);
       G.dox = (x - G.canvas.left) / ppu - it->x; G.doy = (y - G.canvas.top) / ppu - it->y;
-    } else if (h >= 1000 && h < 2000) G.sel = h - 1000;
-    else if (h == 1) G.sel = -1;
+    } else if (h >= 1000 && h < 2000) select_only(h - 1000);
+    else if (h == 1 && !ctrl()) { select_only(-1); G.drag = 3; G.dox = x; G.doy = y; SetRectEmpty(&G.box); SetCapture(hwnd); }
     redraw(); return 0;
   }
   case WM_MOUSEMOVE: {
@@ -1403,18 +1468,20 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (G.slider) { set_slider(G.slider, x); redraw_drag(); }
     else if (G.drag >= 10) { pick_at(x, y); redraw_drag(); }
     else if (G.drag == 2 && G.sel >= 0) {   // corner drag sets the box size; X and Y scale independently
-      Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
-      float w = clampf((x - G.canvas.left) / ppu - G.dox - it->x, 1, CW - it->x), h = clampf((y - G.canvas.top) / ppu - G.doy - it->y, 1, CH - it->y);
-      int odd = it->rot & 1;   // on a quarter turn the box's width spans the grid's rows
-      float a = clampf(w / (odd ? it->gh : it->gw), 0.2f, 60.f), b = clampf(h / (odd ? it->gw : it->gh), 0.2f, 60.f);
-      if (odd) { it->sy = a; it->sx = b; } else { it->sx = a; it->sy = b; }
-      clamp_item(it); mark_dirty(); redraw_drag();
+      float ppu = rw(G.canvas) / CW, bx, by, w, h; if (!sel_box(&bx, &by, &w, &h)) return 0;
+      scale_sel(bx, by, clampf((x - G.canvas.left) / ppu - G.dox - bx, 1, CW - bx) / w, clampf((y - G.canvas.top) / ppu - G.doy - by, 1, CH - by) / h, 0);
+      mark_dirty(); redraw_drag();
+    } else if (G.drag == 3) {
+      RECT r = {mini(x, (int)G.dox), mini(y, (int)G.doy), maxi(x, (int)G.dox), maxi(y, (int)G.doy)}, o;
+      IntersectRect(&G.box, &r, &G.canvas); select_only(-1);
+      for (int k = 0; k < G.net.nitems; k++) { r = item_px(&G.net.items[k]); if (!G.net.items[k].hidden && IntersectRect(&o, &r, &G.box)) { G.net.items[k].on = 1; G.sel = k; } }
+      redraw_drag();
     } else if (G.drag && G.sel >= 0) {
       Item *it = &G.net.items[G.sel]; float ppu = rw(G.canvas) / CW;
       float nx = roundf((x - G.canvas.left) / ppu - G.dox), ny = roundf((y - G.canvas.top) / ppu - G.doy);   // snap to whole canvas units
       if (!G.moved && fabsf(nx - it->x) < 1 && fabsf(ny - it->y) < 1) return 0;   // a click, not a drag yet
-      G.moved = 1; it->x = nx; it->y = ny;
-      clamp_item(it); mark_dirty(); redraw_drag();
+      G.moved = 1; move_sel(nx - it->x, ny - it->y);
+      mark_dirty(); redraw_drag();
     } else { int h = hit(x, y); if (h != G.hover) { G.hover = h; redraw(); } }
     return 0;
   }
@@ -1428,21 +1495,27 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   case WM_LBUTTONUP:
     if (G.drag == 1 && G.was_sel && !G.moved) {   // clicking the selected device again steps to the next one stacked under the pointer
       POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; int n = G.net.nitems;
-      for (int j = 1; j < n; j++) { int k = (G.sel - j + n) % n; if (under(k, p)) { G.sel = k; break; } }
+      for (int j = 1; j < n; j++) { int k = (G.sel - j + n) % n; if (under(k, p)) { select_only(k); break; } }
     }
-    if (G.drag == 1 && !G.moved) { G.blink = &G.net.items[G.sel]; G.blink_at = GetTickCount(); }
+    if (G.drag == 1 && !G.moved) { select_only(G.sel); G.blink = &G.net.items[G.sel]; G.blink_at = GetTickCount(); }
     if (G.drag || G.slider) { G.drag = G.slider = 0; ReleaseCapture(); redraw(); }
     return 0;
   case WM_MOUSEWHEEL: {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(hwnd, &p);
     int d = GET_WHEEL_DELTA_WPARAM(wp), h = hit(p.x, p.y);
-    if (h >= 2000 || h == 500) { if (h != 500) G.sel = h - 2000; G.in_list = 0; checkpoint(1); transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
+    if (h >= 2000 || h == 500) {
+      if (h != 500 && !G.net.items[h - 2000].on) select_only(h - 2000);
+      G.in_list = 0; checkpoint(1);
+      float k = powf(1.1f, d / 120.f), bx, by, bw, bh;
+      if (nsel() == 1) transform(&G.net.items[G.sel], 0, k);
+      else if (sel_box(&bx, &by, &bw, &bh)) { scale_sel(bx + bw / 2, by + bh / 2, k, k, 1); mark_dirty(); }
+    }
     else if (h == 206) { checkpoint(3); cur()->ang = ((cur()->ang + 3600 + d / 120 * (GetKeyState(VK_SHIFT) < 0 ? 10 : 1)) % 360); mark_dirty(); }
     else if (PtInRect(&G.list, p)) G.list_first = clampi(G.list_first - d / 120, 0, G.net.nitems - list_rows());
     redraw(); return 0;
   }
   case WM_KEYDOWN:
-    if (GetKeyState(VK_CONTROL) < 0) {
+    if (ctrl()) {
       if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); layout(); redraw(); } }
       else if (wp == 'S' || wp == 'O') layout_file(wp == 'O' ? LOAD : GetKeyState(VK_SHIFT) < 0 ? SAVE_AS : SAVE);
       return 0;
@@ -1450,27 +1523,28 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (wp == VK_ESCAPE && G.pick) { G.pick = 0; redraw(); return 0; }
     if (G.sel < 0) return 0;
     if (G.in_list && (wp == VK_UP || wp == VK_DOWN)) {
-      G.sel = clampi(G.sel + (wp == VK_UP ? -1 : 1), 0, G.net.nitems - 1);
+      select_only(clampi(G.sel + (wp == VK_UP ? -1 : 1), 0, G.net.nitems - 1));
       G.list_first = maxi(G.sel - list_rows() + 1, mini(G.list_first, G.sel));   // keep it in view
       redraw(); return 0;
     }
     {
       Item *it = &G.net.items[G.sel]; int big = GetKeyState(VK_SHIFT) < 0; float st = big ? 10.f : 1.f;
+      if (nsel() > 1 && (wp == 'R' || wp == VK_OEM_PLUS || wp == VK_ADD || wp == VK_OEM_MINUS || wp == VK_SUBTRACT)) return 0;   // these are for one device
       if (wp == 'R' || wp == 'H') checkpoint(0);
       else if (wp >= VK_LEFT && wp <= VK_DOWN) checkpoint(2);
       switch (wp) {
       case 'R': transform(it, 1, 1); break;
-      case 'H': it->hidden ^= 1; break;
-      case VK_ESCAPE: G.sel = -1; break;
-      case VK_LEFT: it->x -= st; break;
-      case VK_RIGHT: it->x += st; break;
-      case VK_UP: it->y -= st; break;
-      case VK_DOWN: it->y += st; break;
+      case 'H': hide_sel(); break;
+      case VK_ESCAPE: select_only(-1); break;
+      case VK_LEFT: move_sel(-st, 0); break;
+      case VK_RIGHT: move_sel(st, 0); break;
+      case VK_UP: move_sel(0, -st); break;
+      case VK_DOWN: move_sel(0, st); break;
       case VK_OEM_PLUS: case VK_ADD: resize_zone(it, big ? 10 : 1); break;
       case VK_OEM_MINUS: case VK_SUBTRACT: resize_zone(it, big ? -10 : -1); break;
       default: return 0;
       }
-      if (G.sel >= 0) { clamp_item(&G.net.items[G.sel]); mark_dirty(); }
+      if (G.sel >= 0) mark_dirty();
       redraw();
     }
     return 0;
