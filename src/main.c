@@ -91,7 +91,8 @@ static struct {
   HDC mdc; HBITMAP bmp; HFONT f_ui, f_small, f_title, f_cap, f_icon;
   int effect, rainbow, fps; float speed, bright; uint32_t c1, c2; double t; LARGE_INTEGER qpf, last;
   Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
-  int sel, drag, slider, hover, list_first, full, tracking, was_sel, moved; float dox, doy;
+  int sel, drag, slider, hover, list_first, full, tracking, was_sel, moved, in_list; float dox, doy;   // in_list: the selection was last made in the device list, so Up/Down walk it
+  Item *blink; DWORD blink_at;          // device just clicked on the canvas: it flashes blue while every other LED is off
   RECT top, panel, info, canvas, fxr[NFX], spd, brt, fpsr, colr, sw1, sw2, rbw, list, rotbtn, hidebtn, minus, plus, savebtn, asbtn, loadbtn;
   RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 0 = closed), its HSV
   int y_cap_fx, y_cap_dev, row_h;
@@ -498,7 +499,7 @@ static void adopt(Net *n) {
   if (G.sel >= 0 && G.sel < G.net.nitems) strcpy(G.sel_key, G.net.items[G.sel].key);
   free_net(&G.net); G.net = *n; free(n);
   split_components();
-  G.sel = -1; G.drag = 0; G.list_first = 0;
+  G.sel = -1; G.drag = 0; G.list_first = 0; G.blink = NULL;
   float fx_ = 4, fy = 8, rowh = 0;   // flow-place items that have no saved position
   for (int k = 0; k < G.net.nitems; k++) if (find_saved(G.net.items[k].key) >= 0) { fy = CH - 24; break; }
   for (int k = 0; k < G.net.nitems; k++) {
@@ -598,12 +599,14 @@ static int install_bundle(void) {
 // Evaluate the effect at every LED and write the frame; send to OpenRGB if anything changed.
 static void tick_leds(void) {
   Net *n = &G.net;
+  DWORD step = (GetTickCount() - G.blink_at) / 200;   // 5 flashes: 200 ms on, 200 ms off
+  if (step >= 10) G.blink = NULL;
   for (int k = 0; k < n->nitems; k++) {
     Item *it = &n->items[k];
     uint8_t *p = n->frame ? n->frame + n->ctrls[it->ctrl].off + 22 + 4u * it->led0 : NULL;
     for (int i = 0; i < it->n; i++) {
       float x, y; led_pos(it, i, &x, &y);
-      uint32_t c = it->hidden ? 0 : dim(fx(clampf(x / CW, 0, 1), clampf(y / CH, 0, 1), (float)G.t), G.bright);
+      uint32_t c = G.blink ? (it == G.blink && step % 2 == 0 ? 0x0000ff : 0) : it->hidden ? 0 : dim(fx(clampf(x / CW, 0, 1), clampf(y / CH, 0, 1), (float)G.t), G.bright);
       it->col[i] = c;
       if (p) { p[4 * i] = c >> 16; p[4 * i + 1] = c >> 8 & 255; p[4 * i + 2] = c & 255; p[4 * i + 3] = 0; }
     }
@@ -1204,7 +1207,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (G.dirty && GetTickCount() - G.dirty_at > 800) save_cfg();
     if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {   // hidden in the tray: keep the LEDs running, skip repaints
       if (G.full) InvalidateRect(hwnd, NULL, FALSE);
-      else if (G.effect || G.rainbow || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
+      else if (G.effect || G.rainbow || G.blink || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
     }
     return 0;
   }
@@ -1220,6 +1223,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       int was = G.pick; G.pick = 0;
       if (h == 299 + was) { redraw(); return 0; }
     }
+    if (h == 1 || h == 500 || h >= 1000) G.in_list = h >= 1000 && h < 2000;
     if ((h >= 100 && h < 100 + NFX) || h == 200 || h == 201 || h == 203 || h == 302 || h == 400 || h == 403 || h == 500 || h >= 2000) checkpoint(0);
     if (h >= 100 && h < 100 + NFX) { G.effect = h - 100; mark_dirty(); }
     else if (h == 200 || h == 201 || h == 203) { G.slider = h; SetCapture(hwnd); set_slider(h, x); }
@@ -1277,12 +1281,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; int n = G.net.nitems;
       for (int j = 1; j < n; j++) { int k = (G.sel - j + n) % n; if (under(k, p)) { G.sel = k; break; } }
     }
+    if (G.drag == 1 && !G.moved) { G.blink = &G.net.items[G.sel]; G.blink_at = GetTickCount(); }
     if (G.drag || G.slider) { G.drag = G.slider = 0; ReleaseCapture(); redraw(); }
     return 0;
   case WM_MOUSEWHEEL: {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(hwnd, &p);
     int d = GET_WHEEL_DELTA_WPARAM(wp), h = hit(p.x, p.y);
-    if (h >= 2000 || h == 500) { if (h != 500) G.sel = h - 2000; checkpoint(1); transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
+    if (h >= 2000 || h == 500) { if (h != 500) G.sel = h - 2000; G.in_list = 0; checkpoint(1); transform(&G.net.items[G.sel], 0, powf(1.1f, d / 120.f)); }
     else if (PtInRect(&G.list, p)) G.list_first = maxi(0, mini(G.list_first - d / 120, G.net.nitems - list_rows()));
     redraw(); return 0;
   }
@@ -1294,6 +1299,11 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (wp == VK_ESCAPE && G.pick) { G.pick = 0; redraw(); return 0; }
     if (G.sel < 0) return 0;
+    if (G.in_list && (wp == VK_UP || wp == VK_DOWN)) {
+      G.sel = maxi(0, mini(G.sel + (wp == VK_UP ? -1 : 1), G.net.nitems - 1));
+      G.list_first = maxi(G.sel - list_rows() + 1, mini(G.list_first, G.sel));   // keep it in view
+      redraw(); return 0;
+    }
     {
       Item *it = &G.net.items[G.sel]; int big = GetKeyState(VK_SHIFT) < 0; float st = big ? 10.f : 1.f;
       if (wp == 'R' || wp == 'H') checkpoint(0);
@@ -1351,12 +1361,14 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
 #endif
   }
   // One instance: closing only hides to the tray, and a second copy would fight the first over the LEDs and canvas-led.cfg.
+  // The mutex settles near-simultaneous starts, before either has a window; Windows frees it when the process ends.
+  int running = !CreateMutexW(NULL, FALSE, L"CanvasLED") || GetLastError() == ERROR_ALREADY_EXISTS;
   HWND other = FindWindowW(L"CanvasLED", NULL); int tray = !strcmp(cmd, "--tray");
   if (other) {
     DWORD pid; GetWindowThreadProcessId(other, &pid); AllowSetForegroundWindow(pid);
     if (!tray) PostMessageW(other, WM_COMMAND, IDM_SHOW, 0);
-    return 0;
   }
+  if (other || running) return 0;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
   G.speed = 1; G.bright = 1; G.fps = 60; G.effect = 2; G.c1 = 0x00e5ff; G.c2 = 0xff2d95;
