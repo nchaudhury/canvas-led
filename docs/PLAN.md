@@ -14,7 +14,7 @@
 | UI | Embedded browser engine | Plain Win32 + GDI, software renderer into one DIB |
 | Effects | HTML canvas pages | Analytic `color = f(u, v, t)` functions, evaluated only at LED positions |
 | Hardware | Own JS plugin per device | The **OpenRGB SDK server** (TCP 6742). Open source, and supports Razer, Corsair, Gigabyte Fusion 2 and ARGB controllers |
-| Size | Hundreds of MB | One exe of about 170 KB, no runtime |
+| Size | Hundreds of MB | One exe of about 110 KB, on Windows' own C runtime |
 
 **Why analytic effects:** device output never rasterizes a canvas. Each frame is one function call per LED, a few hundred evaluations, so CPU use is near zero when the window is minimized. The on-screen preview rasterizes the same function at quarter resolution, and only while the window is visible.
 
@@ -24,8 +24,12 @@
 3. `1 REQUEST_CONTROLLER_DATA` for each controller: parse the zones (name, type, count, matrix map) and the LED/color counts.
 4. `1100 SETCUSTOMMODE`, plus `1101 UPDATEMODE` with the parsed "Direct" mode. OpenRGB 0.9 does not apply SETCUSTOMMODE by itself.
    - Razer's ARGB controller (1532:0F1F) is first put in software mode with one HID report sent straight to it. OpenRGB 1.1 leaves it in hardware mode after a power cycle, where channels can stay dark or frozen ([OpenRGB #6044](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6044)).
-5. Each frame: one `1050 UPDATELEDS` packet per controller. All packets go out in a single `send()`, and only when the colors changed (plus a 1 s keepalive).
-6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. Any unsolicited packet from the server (`100 DEVICE_LIST_UPDATED`) triggers a re-enumeration.
+5. Each frame: one `1050 UPDATELEDS` packet for each controller whose colors changed, all in a single `WSASend()`. Once a second every controller gets one, changed or not (keepalive).
+   - RAM and GPU (and anything else on I2C) get about 30 fps: each of their frames is many slow bus transfers, which cost OpenRGB most of its CPU time and hold up fan and sensor tools on the same bus.
+6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. `100 DEVICE_LIST_UPDATED`, which the server sends unasked, also for what it finds while it still scans, triggers a re-enumeration. Other unsolicited packets are dropped.
+
+## The bundled OpenRGB
+The standalone exe installs its OpenRGB as a Windows service on first run (one admin prompt). The service starts with Windows, so later sign-ins need no prompt, and it keeps its settings in `Program Files`, where only admins can write.
 
 ## Model
 - The canvas is 320 x 200 units, the same as SignalRGB, so layouts import 1:1.
@@ -49,10 +53,11 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 - Full repaints only on input. Animation ticks repaint just the canvas rectangle.
 - Effect tiles are kept as pixels and redrawn only when a setting of that effect changes. Folded or scrolled-away cards draw nothing.
 - Frames come from a high-resolution waitable timer on an absolute schedule, at the frame rate the user picks (10–144, default 60). Both the hardware output and the preview update every frame.
-- No painting while minimized.
+- No painting while minimized. While other windows cover the canvas (none of a 5x5 grid of points shows our window) the animation does not repaint either; a sliver that still shows refreshes a few times a second.
 - The preview samples the effect every 4 px and interpolates. Effects that do not vary down the canvas compute one row and copy it.
 - Name tags are rendered once into 8-bit masks and blended each frame, so animation frames run no GDI text.
 - Built with `-O2`, for roughly half the drawing time of `-Os`. Code that does not run every frame is built small instead (`SMALL_BEGIN` / `SMALL_END` in `main.c`), which saves about 20 KB.
+- The exe uses the C runtime that is part of Windows 10 and 11, through its API sets (`api-ms-win-crt-*`), instead of linking one in, which saves about 70 KB. `src/crt.c` adds the entry point and the few functions the API sets do not export. CI checks that every imported DLL is one Windows only takes from System32 (`tools/check_exe.py`), and that the lean exe stays under 120 KB.
 - LEDs are computed and sent only by the frame clock, and drags repaint with it too, so a 1000 Hz mouse does not add work.
 - The glow around LEDs is drawn four pixels at a time with SSE2.
 
@@ -76,8 +81,8 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 Game integrations, a plugin store, macros, cooling, monitoring, an HTML effect engine, and accounts.
 
 ## Testing
-`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets, how layout files store them, and the panel.
+`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets, how layout files store them, the panel, and which controllers each frame is sent to. `build.ps1 -Test` builds it on the same C runtime as the exe, and CI runs both.
 
-`tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB and motherboard controllers.
+`tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB, motherboard and RAM controllers.
 
-It asserts that every UPDATELEDS payload is well formed, that its color count matches the controller, and that it handles RESIZEZONE. It reports packets received and FPS.
+It asserts that every UPDATELEDS payload is well formed, that its color count matches the controller, and that it handles RESIZEZONE. It reports packets received and FPS, and fails if RAM gets more than 33 fps.

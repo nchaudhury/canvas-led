@@ -32,6 +32,7 @@
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
 #endif
 #define MAX_SAVED 512
+#define SLOW_FPS 30         // RAM and GPU: each frame is many slow transfers on a bus that fan and sensor tools share
 // Everything is built with -O2; between these two, code that does not run every frame is built small instead.
 #define SMALL_BEGIN _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
 #define SMALL_END _Pragma("clang attribute pop")
@@ -81,11 +82,13 @@ typedef struct {
 // A component (fan, strip) occupying the next n LEDs of a zone, with its own LED shape: "zone key#k".
 typedef struct { char key[256]; wchar_t name[96]; int n, w, h, tried; uint16_t *xy; } Shape;
 
-typedef struct { int n; uint32_t off; } Ctrl;  // off: byte offset of its UPDATELEDS packet in frame
+typedef struct { int n; uint32_t off; int slow; double next; } Ctrl;  // off: byte offset of its UPDATELEDS packet in frame; slow: gets at most SLOW_FPS, the next one from time next (ms)
 
 typedef struct {
   SOCKET s; int nctrl, nitems; Ctrl *ctrls; Item *items;
   uint8_t *frame, *prev; uint32_t frame_len;
+  uint32_t skip, proto;   // skip: bytes of an unwanted packet still to drop; proto: what the server offered, before our cap
+  int again;   // the device list changed while it was being read
 } Net;
 
 typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; uint32_t own; } Pose;   // an item's placement, by key
@@ -114,7 +117,7 @@ static struct {
   HWND hwnd; float s; int W, H;
   HDC mdc; HBITMAP bmp; HFONT f_ui, f_small, f_title, f_cap, f_icon, f_mark;
   int effect, fps, slot[NFX]; Look look[NFX][NPRE]; double t[NFX][NPRE]; LARGE_INTEGER qpf, last;   // slot: the preset each effect uses; t: its own clock, so a frozen one stays put
-  Net net; int connecting, nctrl_seen, launched; DWORD last_try, last_send; unsigned tick;
+  Net net; int connecting, nctrl_seen, launched; DWORD last_try; double last_send; unsigned tick;
   int sel, drag, slider, hover, full, tracking, was_sel, moved, in_list; float dox, doy;   // in_list: the selection was last made in the device list, so Up/Down walk it
   RECT box;                             // selection box being dragged out (G.drag 3), from the point dox, doy
   Item *blink; DWORD blink_at;          // device just clicked on the canvas: it flashes blue while every other LED is off
@@ -463,7 +466,7 @@ static int recv_all(SOCKET s, void *b, uint32_t n) {
   for (char *p = b; n > 0;) { int k = recv(s, p, (int)n, 0); if (k <= 0) return 0; p += k; n -= k; }
   return 1;
 }
-static uint8_t *recv_pkt(SOCKET s, uint32_t want, uint32_t *len) {  // skips unrelated packets
+static uint8_t *recv_pkt(SOCKET s, uint32_t want, uint32_t *len, int *again) {  // skips unrelated packets; again: set when one says the device list changed
   for (;;) {
     uint8_t h[16]; uint32_t id, n;
     if (!recv_all(s, h, 16) || memcmp(h, "ORGB", 4)) return NULL;
@@ -472,6 +475,7 @@ static uint8_t *recv_pkt(SOCKET s, uint32_t want, uint32_t *len) {  // skips unr
     uint8_t *b = malloc(n + 1);
     if (!b || (n && !recv_all(s, b, n))) { free(b); return NULL; }
     if (id == want) { *len = n; return b; }
+    if (id == 100) *again = 1;
     free(b);
   }
 }
@@ -502,6 +506,7 @@ static void add_item(Net *n, int ctrl, const char *dev, const char *loc, const c
   if (nzones > 1) { int d = MultiByteToWideChar(CP_UTF8, 0, dev, -1, NULL, 0) + 1; if (d < (int)wcslen(it->name)) it->lab = d; }
   it->ctrl = ctrl; it->zone = zi; it->led0 = led0; it->n = (int)cnt; it->lmin = (int)lmin; it->lmax = (int)lmax;
   it->gx = calloc(cnt + 1, 2); it->gy = calloc(cnt + 1, 2); it->col = calloc(cnt + 1, 4);
+  if (!it->gx || !it->gy || !it->col) { free_item(it); n->nitems--; return; }
   if (type == 2 && map && mw && mh && mw <= 4096 && mh <= 4096) {
     it->gw = (int)mw; it->gh = (int)mh;
     for (uint32_t y = 0; y < mh; y++) for (uint32_t x = 0; x < mw; x++) {
@@ -538,10 +543,12 @@ static void razer_software_mode(const char *loc) {
   CloseHandle(h);
 }
 
+static int ctrl_slow(uint32_t type, const char *loc) { return type == 1 || type == 2 || !strncmp(loc, "I2C:", 4); }   // DRAM, GPU
+
 // Parses one REQUEST_CONTROLLER_DATA reply, appends its zones as items, and switches the device to Direct mode.
 static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len, uint32_t proto) {
   Rd r = {b, len, 0, 0}; char name[128], loc[128], tmp[256], zn[128];
-  rd32(&r); rd32(&r);                                   // data_size, device type
+  rd32(&r); uint32_t kind = rd32(&r);                   // data_size, device type
   rdstr(&r, name, sizeof name);
   if (proto >= 1) rdstr(&r, tmp, sizeof tmp);           // vendor
   rdstr(&r, tmp, sizeof tmp); rdstr(&r, tmp, sizeof tmp); rdstr(&r, tmp, sizeof tmp);  // description, version, serial
@@ -569,7 +576,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
       map = r.p + r.i; r.i += ml - 8u;
     }
     if (proto >= 4) { uint16_t ns = rd16(&r); for (int k = 0; k < ns && !r.bad; k++) { rdstr(&r, tmp, sizeof tmp); skip(&r, 12); } }
-    if (r.bad || cnt > 65535) break;
+    if (r.bad || cnt > 65535 || led0 + cnt > 65535 || z > 1023) { r.bad = 1; break; }   // bound what a server can claim, before allocating for it
     if (cnt || lmax > lmin) add_item(n, idx, name, loc, zn, nz, z, led0, cnt, lmin, lmax, type, mh, mw, map);
     led0 += (int)cnt;
   }
@@ -580,6 +587,7 @@ static int parse_ctrl(Net *n, SOCKET s, int idx, const uint8_t *b, uint32_t len,
     for (int k = first; k < n->nitems; k++) free_item(&n->items[k]);
     n->nitems = first; return 0;
   }
+  n->ctrls[idx].slow = ctrl_slow(kind, loc);
   razer_software_mode(loc);
   send_pkt(s, idx, 1100, NULL, 0);                      // SETCUSTOMMODE
   if (direct >= 0) {                                    // UPDATEMODE: 0.9 doesn't apply SETCUSTOMMODE on its own
@@ -602,20 +610,20 @@ static DWORD WINAPI net_thread(LPVOID hwnd) {
   setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char *)&one, 4);
   if (!n || s == INVALID_SOCKET || connect(s, (struct sockaddr *)&a, sizeof a)) goto fail;
   send_pkt(s, 0, 40, &proto, 4);
-  if ((b = recv_pkt(s, 40, &len)) && len >= 4) { uint32_t sv; memcpy(&sv, b, 4); if (sv < proto) proto = sv; } else proto = 0;
+  if ((b = recv_pkt(s, 40, &len, &n->again)) && len >= 4) { uint32_t sv; memcpy(&sv, b, 4); n->proto = sv; if (sv < proto) proto = sv; } else proto = 0;
   free(b);
   send_pkt(s, 0, 50, "Canvas LED", 11);
   send_pkt(s, 0, 0, NULL, 0);
-  if (!(b = recv_pkt(s, 0, &len)) || len < 4) { free(b); goto fail; }
+  if (!(b = recv_pkt(s, 0, &len, &n->again)) || len < 4) { free(b); goto fail; }
   memcpy(&cnt, b, 4); free(b);
   if (cnt > 256) goto fail;
   n->nctrl = (int)cnt; n->ctrls = calloc(cnt + 1, sizeof(Ctrl));
   if (!n->ctrls) goto fail;
   for (uint32_t i = 0; i < cnt; i++) {
-    if (!send_pkt(s, i, 1, &proto, proto ? 4 : 0) || !(b = recv_pkt(s, 1, &len))) goto fail;
+    if (!send_pkt(s, i, 1, &proto, proto ? 4 : 0) || !(b = recv_pkt(s, 1, &len, &n->again))) goto fail;
     n->ctrls[i].n = parse_ctrl(n, s, (int)i, b, len, proto); free(b);
   }
-  // Prebuild one buffer holding an UPDATELEDS packet per controller: each frame is a single send().
+  // Prebuild one buffer holding an UPDATELEDS packet per controller: each frame sends the ones it needs from it.
   for (int i = 0; i < n->nctrl; i++) if (n->ctrls[i].n) { n->ctrls[i].off = n->frame_len; n->frame_len += 22 + 4u * n->ctrls[i].n; }
   n->frame = calloc(n->frame_len + 1, 1); n->prev = calloc(n->frame_len + 1, 1);
   if (!n->frame || !n->prev) goto fail;
@@ -658,7 +666,8 @@ static void split_components(void) {
       strcpy(ni->key, sh->key); wcscpy(ni->name, sh->name);
       ni->ctrl = it.ctrl; ni->zone = it.zone; ni->led0 = it.led0 + off; ni->n = c; ni->gw = sh->w; ni->gh = sh->h;
       ni->gx = malloc(2 * c + 2); ni->gy = malloc(2 * c + 2); ni->col = calloc(c + 1, 4);
-      for (int i = 0; i < c && ni->gx && ni->gy; i++) { ni->gx[i] = sh->xy[2 * i]; ni->gy[i] = sh->xy[2 * i + 1]; }
+      if (!ni->gx || !ni->gy || !ni->col) { free_item(ni); nout--; break; }
+      for (int i = 0; i < c; i++) { ni->gx[i] = sh->xy[2 * i]; ni->gy[i] = sh->xy[2 * i + 1]; }
       default_scale(ni); off += c;
     }
     if (first >= 0 && off >= it.n && (it.n || sum)) { free_item(&it); continue; }
@@ -706,14 +715,30 @@ static int program_files(wchar_t *p) {  // p: MAX_PATH wide chars
   DWORD sz = MAX_PATH * sizeof(wchar_t);
   return !RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir", RRF_RT_REG_SZ, NULL, p, &sz);
 }
+static int own_openrgb(wchar_t *p) { return program_files(p) && wcscat(p, L"\\OpenRGB\\OpenRGB.exe"); }   // where an OpenRGB the user installed lives
 // Loopback only: OpenRGB 0.9 listens on every network interface by default, and the server runs elevated with no authentication.
 #define SERVER_ARGS L"--server --server-host 127.0.0.1 --noautoconnect"
-static void launch_openrgb(void) {  // once per session: start an installed OpenRGB as a headless SDK server
+// 0: no service named OpenRGB (its MSI or our --install adds one); (DWORD)-1: could not ask; else its dwCurrentState. No admin needed.
+static DWORD service_state(void) {
+  SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), v = m ? OpenServiceW(m, L"OpenRGB", SERVICE_QUERY_STATUS) : NULL;
+  SERVICE_STATUS st; DWORD r = !m ? (DWORD)-1 : v ? (QueryServiceStatus(v, &st) ? st.dwCurrentState : (DWORD)-1) : GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST ? 0 : (DWORD)-1;
+  if (v) CloseServiceHandle(v);
+  if (m) CloseServiceHandle(m);
+  return r;
+}
+enum { LAUNCH_WAIT, LAUNCH_SERVICE, LAUNCH_EXE };
+static int launch_how(DWORD state) { return !state ? LAUNCH_EXE : state == SERVICE_STOPPED ? LAUNCH_SERVICE : LAUNCH_WAIT; }   // a starting or running service just needs time
+static void launch_openrgb(void) {  // once per session: start the OpenRGB service, else an installed OpenRGB as a headless SDK server
   if (G.launched) return;
+  int how = launch_how(service_state());
+  if (how == LAUNCH_WAIT) return;   // the next failed connect asks again: never a second copy beside a service that is still scanning
   G.launched = 1;
   wchar_t exe[MAX_PATH + 32];
-  if (!program_files(exe)) return;
-  wcscat(exe, L"\\OpenRGB\\OpenRGB.exe");
+  if (how == LAUNCH_SERVICE) {   // sc.exe from the system folder, never the search path: it runs elevated
+    if (GetSystemDirectoryW(exe, MAX_PATH)) { wcscat(exe, L"\\sc.exe"); ShellExecuteW(G.hwnd, L"runas", exe, L"start OpenRGB", NULL, SW_HIDE); }
+    return;
+  }
+  if (!own_openrgb(exe)) return;
   // elevated: RAM and other SMBus devices are only visible to an admin OpenRGB (one UAC prompt)
   if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) { ShellExecuteW(G.hwnd, L"runas", exe, SERVER_ARGS, NULL, SW_SHOWMINNOACTIVE); return; }
 #ifdef BUNDLE  // no OpenRGB of the user's own: rerun ourselves elevated to unpack and start the bundled one (same one UAC prompt)
@@ -724,8 +749,31 @@ static void launch_openrgb(void) {  // once per session: start an installed Open
 #include <compressapi.h>
 #define WSTR_(x) L## #x
 #define WSTR(x) WSTR_(x)
+// Does this service run from Program Files\Canvas LED\ (dir without its last part, <BUNDLE>)? If not, it is the user's own OpenRGB.
+static int our_service(const wchar_t *cmd, const wchar_t *dir) { return !_wcsnicmp(cmd + (*cmd == '"'), dir, wcslen(dir) - wcslen(WSTR(BUNDLE))); }
+// Add the OpenRGB service, or point ours at this bundle, and start it. It starts with Windows, so later sign-ins need no UAC prompt.
+// No arguments: started as a service, OpenRGB runs its SDK server on 127.0.0.1, with its settings next to its exe where only admins can write.
+static int start_service(const wchar_t *dir) {
+  wchar_t exe[MAX_PATH + 80] = L"\""; wcscat(exe, dir); wcscat(exe, L"\\OpenRGB.exe\"");   // quoted: the path has spaces
+  DWORD rights = SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG | SERVICE_START, n;
+  union { QUERY_SERVICE_CONFIGW c; BYTE b[8192]; } q;   // 8 KB is the most it can return
+  SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE); if (!m) return 0;
+  SC_HANDLE v = CreateServiceW(m, L"OpenRGB", L"OpenRGB", rights, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, exe, NULL, NULL, NULL, NULL, NULL);
+  int ours = !!v;
+  if (!v && GetLastError() == ERROR_SERVICE_EXISTS && (v = OpenServiceW(m, L"OpenRGB", rights)))
+    ours = QueryServiceConfigW(v, &q.c, sizeof q, &n) && our_service(q.c.lpBinaryPathName, dir);
+  // All OpenRGB gets of the rights LocalSystem has; if this fails it runs with all of them. The second is only for creating Global file mappings
+  // outside session 0, not for its Global mutex on the SMBus: kept to be safe until a run without it is tested on real hardware.
+  SERVICE_REQUIRED_PRIVILEGES_INFOW need = {L"SeChangeNotifyPrivilege\0SeCreateGlobalPrivilege\0"};
+  if (ours) ChangeServiceConfig2W(v, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &need);
+  int ok = v && (!ours || ChangeServiceConfigW(v, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, exe, NULL, NULL, NULL, NULL, NULL, NULL))
+    && (StartServiceW(v, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING);
+  if (v) CloseServiceHandle(v);
+  CloseServiceHandle(m);
+  return ok;
+}
 // Runs elevated (canvas-led.exe --install): unpack the trimmed OpenRGB build.ps1 -Bundle embedded (resource 2) into
-// Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then start OpenRGB as the SDK server.
+// Program Files\Canvas LED\<BUNDLE>, install PawnIO if missing, then run OpenRGB as a service unless the user has their own.
 static int install_bundle(void) {
   // like dwmapi below: cabinet.dll is not a KnownDLL, and here a copy planted next to the exe would run as admin
   HMODULE cab = LoadLibraryExW(L"cabinet.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!cab) return 1;
@@ -769,14 +817,39 @@ static int install_bundle(void) {
     SHELLEXECUTEINFOW se = {sizeof se, SEE_MASK_NOCLOSEPROCESS, NULL, L"open", path, L"-install -silent", dir, SW_HIDE};
     if (ShellExecuteExW(&se) && se.hProcess) { WaitForSingleObject(se.hProcess, 120000); CloseHandle(se.hProcess); }
   }
-  wcscpy(path, dir); wcscat(path, L"\\OpenRGB.exe");
-  return (INT_PTR)ShellExecuteW(NULL, L"open", path, SERVER_ARGS, dir, SW_SHOWMINNOACTIVE) <= 32;
+  // setup.ps1 may have come here only for PawnIO: our service would start beside the user's own OpenRGB at every boot
+  if (!service_state() && own_openrgb(path) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 0;
+  return !start_service(dir);
 }
 #endif
 
 SMALL_END
 
-// Evaluate the effect at every LED and write the frame; send to OpenRGB if anything changed.
+static int ctrl_due(Ctrl *c, double ms) {   // may it get a frame now? counts as sent if so
+  if (!c->slow) return 1;
+  if (ms < c->next - 4) return 0;   // frames jitter: at 30 fps an exact check would refuse one that is a hair early, and double that interval
+  const double gap = 1000.0 / SLOW_FPS; c->next = (ms - c->next > gap ? ms : c->next) + gap;   // a fixed schedule, so the average holds at any frame rate
+  return 1;
+}
+
+// The server talks unprompted for DEVICE_LIST_UPDATED (id 100): re-enumerate. Other packets (OpenRGB 1.1 sends one when a profile is saved) are dropped.
+// Reads only what FIONREAD said is waiting, so it never blocks; a header that is only partly there stays for the next tick.
+static void net_events(Net *n, u_long avail) {
+  uint8_t b[256]; uint32_t h[4];
+  while (avail) {
+    if (n->skip) {
+      u_long want = n->skip < avail ? n->skip : avail; int k = recv(n->s, (char *)b, (int)(want < sizeof b ? want : sizeof b), 0);
+      if (k <= 0) { net_close(); return; }
+      n->skip -= k; avail -= k; continue;
+    }
+    if (avail < 16) return;
+    if (recv(n->s, (char *)h, 16, 0) != 16 || memcmp(h, "ORGB", 4) || h[3] > (16u << 20)) { net_close(); return; }
+    avail -= 16;
+    if (h[2] == 100) { reconnect_now(); return; }
+    n->skip = h[3];
+  }
+}
+// Evaluate the effect at every LED and write the frame; send OpenRGB the controllers that changed, and all of them once a second.
 static void tick_leds(void) {
   Net *n = &G.net;
   DWORD step = (GetTickCount() - G.blink_at) / 200;   // 5 flashes: 200 ms on, 200 ms off
@@ -791,14 +864,18 @@ static void tick_leds(void) {
       if (p) { p[4 * i] = c >> 16; p[4 * i + 1] = c >> 8 & 255; p[4 * i + 2] = c & 255; p[4 * i + 3] = 0; }
     }
   }
-  if (n->s == INVALID_SOCKET || !n->frame_len) return;
-  u_long avail = 0;  // the server only talks unprompted for DEVICE_LIST_UPDATED: re-enumerate
-  if (!ioctlsocket(n->s, FIONREAD, &avail) && avail) { reconnect_now(); return; }
-  DWORD now = GetTickCount();
-  if (memcmp(n->frame, n->prev, n->frame_len) || now - G.last_send > 1000) {
-    if (!send_all(n->s, n->frame, (int)n->frame_len)) { net_close(); return; }
-    memcpy(n->prev, n->frame, n->frame_len); G.last_send = now;
+  if (n->s == INVALID_SOCKET) return;   // with no controllers too: OpenRGB answers before its device scan, then reports what it finds
+  u_long avail = 0;
+  if (!ioctlsocket(n->s, FIONREAD, &avail) && avail) { net_events(n, avail); if (n->s == INVALID_SOCKET) return; }
+  double ms = G.last.QuadPart * 1000.0 / G.qpf.QuadPart; int all = ms - G.last_send > 1000;
+  WSABUF b[256]; DWORD nb = 0, len = 0, sent;   // net_thread takes no more controllers than this
+  for (int k = 0; k < n->nctrl; k++) {
+    Ctrl *c = &n->ctrls[k]; uint8_t *p = n->frame + c->off, *was = n->prev + c->off; uint32_t l = 22 + 4u * c->n;
+    if (!c->n || (!all && (!memcmp(p, was, l) || !ctrl_due(c, ms)))) continue;   // not due: still differs from prev, so its last color goes out later
+    memcpy(was, p, l); b[nb++] = (WSABUF){l, (char *)p}; len += l;
   }
+  if (all) G.last_send = ms;
+  if (nb && (WSASend(n->s, b, nb, &sent, 0, NULL, NULL) || sent != len)) net_close();   // one call, so a frame is never left half sent on a live connection
 }
 
 // ---------------------------------------------------------------- pixel drawing
@@ -1302,7 +1379,7 @@ static void paint_all(void) {
   fill(0, 0, PW, PH, C_BG);
   wchar_t b[160], st[300]; int on = G.net.s != INVALID_SOCKET;
   disc(G.top.left + S(5), (G.top.top + G.top.bottom) / 2, S(8), on ? 0x3ddc84 : G.connecting ? 0xffb020 : 0xff5c5c);
-  if (on) swprintf(b, 160, L"OpenRGB \x00b7 %d device%ls", G.nctrl_seen, G.nctrl_seen == 1 ? L"" : L"s");
+  if (on) swprintf(b, 160, L"OpenRGB \x00b7 %d device%ls%ls", G.nctrl_seen, G.nctrl_seen == 1 ? L"" : L"s", G.net.proto < 6 ? L" \x00b7 update OpenRGB (security)" : L"");
   else swprintf(b, 160, G.connecting ? L"Connecting to OpenRGB\x2026" : L"OpenRGB offline \x00b7 retrying");
   if (G.file[0]) {
     const wchar_t *nm = wcsrchr(G.file, L'\\'), *dot; nm = nm ? nm + 1 : G.file; dot = wcsrchr(nm, L'.');
@@ -1492,6 +1569,19 @@ static DWORD WINAPI pace_thread(LPVOID hwnd) {
   }
 }
 
+// 1 when no point of a 5x5 grid over the canvas shows our window (other windows cover it). A disabled window (modal dialog) counts as visible: WindowFromPoint skips it.
+static int covered(void) {
+  HWND hwnd = G.hwnd;
+  if (!IsWindowEnabled(hwnd)) return 0;
+  for (int i = 0; i < 25; i++) {
+    POINT p = {G.canvas.left + (G.canvas.right - G.canvas.left) * (i % 5 * 2 + 1) / 10, G.canvas.top + (G.canvas.bottom - G.canvas.top) * (i / 5 * 2 + 1) / 10};
+    ClientToScreen(hwnd, &p);
+    HWND w = WindowFromPoint(p);
+    if (w && GetAncestor(w, GA_ROOT) == hwnd) return 0;
+  }
+  return 1;
+}
+
 static UINT taskbar_msg;   // "TaskbarCreated": Explorer (re)started, so the tray icon has to be added again
 static void tray_add(HWND hwnd) {
   NOTIFYICONDATAW nid = {sizeof nid, hwnd, 1, NIF_ICON | NIF_MESSAGE | NIF_TIP, WM_TRAY, LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1))};
@@ -1567,13 +1657,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (G.saved_at && (int)(GetTickCount() - G.saved_at) > 2000) { G.saved_at = 0; G.full = 1; }
     if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {   // hidden in the tray: keep the LEDs running, skip repaints
       if (G.full) InvalidateRect(hwnd, NULL, FALSE);
-      else if ((cur()->speed && (G.effect || cur()->rainbow)) || G.blink || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
+      else if ((cur()->speed && (G.effect || cur()->rainbow) && !covered()) || G.blink || G.tick % 16 == 0) { RECT r = G.canvas; InflateRect(&r, 1, 1); InvalidateRect(hwnd, &r, FALSE); }
     }
     return 0;
   }
   case WM_NET:
     G.connecting = 0; G.full = 1;
-    if (lp) { Net *n = (Net *)lp; G.nctrl_seen = n->nctrl; adopt(n); G.last_send = 0; }
+    if (lp) { Net *n = (Net *)lp; G.nctrl_seen = n->nctrl; adopt(n); G.last_send = 0; if (G.net.again && G.net.s != INVALID_SOCKET) reconnect_now(); }   // closed: adopt resized a strip and reads it again itself, a little later
     else { G.last_try = GetTickCount(); if ((int)(G.last_try - G.launch_at) >= 0) launch_openrgb(); }
     return 0;
   case WM_LBUTTONDOWN: {

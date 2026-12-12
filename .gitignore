@@ -4,6 +4,7 @@ canvas-led.cfg.*
 prof.txt
 # built locally or by CI; releases ship it
 canvas-led.exe
+canvas-led-lite.exe
 dist/
 __pycache__/
 build/

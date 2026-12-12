@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 # the paths canvas-led.exe launches (launch_openrgb in src/main.c): your own OpenRGB, else the one a release exe unpacked
 # GetFolderPath, not $env:ProgramFiles: anything running as you can set that variable, and this is started as admin
 $pf = [Environment]::GetFolderPath('ProgramFiles')
-function Find-OpenRGB { @("$pf\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$pf\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
+function Find-OpenRGB { @("$pf\OpenRGB\OpenRGB.exe") + @(Get-ChildItem "$pf\Canvas LED\OpenRGB-*\OpenRGB.exe" -ErrorAction SilentlyContinue | Sort-Object { $_.Directory.Name -replace '^OpenRGB-' -as [version] } -Descending).FullName | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1 }
 $openrgb = Find-OpenRGB
 $cfg = "$PSScriptRoot\canvas-led.cfg"
 # apps that fight OpenRGB over the same USB/SMBus devices
@@ -29,7 +29,9 @@ $python = (Get-Command py, python -ErrorAction SilentlyContinue | Select-Object 
 Write-Host "`nCanvas LED setup`n"
 Line $hasOpenRGB 'OpenRGB installed (talks to your devices)'
 # always wanted: RAM and many motherboards sit on SMBus, which OpenRGB cannot even see without it
-Line $hasPawnIO 'PawnIO driver installed (RAM and other SMBus devices)'
+$pawnVer = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like '*PawnIO*' -or $_.DisplayName -like 'PawnIO*' } | Select-Object -First 1).DisplayVersion
+$pawnOld = $pawnVer -and ($pawnVer -as [version]) -and [version]$pawnVer -lt [version]'2.2.0'
+Line $hasPawnIO ('PawnIO driver installed (RAM and other SMBus devices)' + $(if ($pawnVer) { ", version $pawnVer" }) + $(if ($pawnOld) { ': old. To update by hand, uninstall PawnIO, then run: winget install namazso.PawnIO' }))   # not counted in $needed: setup does not upgrade it
 Line (-not $running) ('No rival RGB apps running' + $(if ($running) { ': ' + (($running.Name | Sort-Object -Unique) -join ', ') }))
 Line ($instances -le 1) "One OpenRGB at most ($instances running)"
 if ($import) { Line ([bool]$python) ('SignalRGB layout found, will be imported' + $(if (-not $python) { ' (needs Python: skipped)' })) }
@@ -46,7 +48,7 @@ if (-not $admin) {
   if (-not ($hasOpenRGB -and $hasPawnIO)) {
     # a release canvas-led.exe carries a trimmed OpenRGB and the PawnIO setup: unpack those (exit 2 = a lean build without them)
     Write-Host "`nUnpacking the bundled OpenRGB and PawnIO..."
-    $p = Start-Process "$PSScriptRoot\canvas-led.exe" --install -PassThru; $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode   # not -Wait: it would also wait for the OpenRGB this starts
+    $p = Start-Process "$PSScriptRoot\canvas-led.exe" --install -PassThru; $null = $p.Handle; $p.WaitForExit(); $code = $p.ExitCode   # not -Wait: it would also wait for a PawnIO setup that hangs, which --install gives up on
     if ($code -eq 2) {
       if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         Write-Host "`nwinget is missing. Install 'App Installer' from the Microsoft Store, then run setup again." -ForegroundColor Red
@@ -63,11 +65,28 @@ if (-not $admin) {
   if (-not $openrgb) { throw 'OpenRGB did not install' }
   if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { throw 'PawnIO did not install' }
 
+  # block OpenRGB from the network (inbound), for the exe the service runs if there is one; loopback is not affected. A failure only warns.
+  try {
+    $svcExe = (Get-CimInstance Win32_Service -Filter "Name='OpenRGB'" -ErrorAction SilentlyContinue).PathName -replace '^\s*"?([^"]*?\.exe).*$', '$1'
+    $fwExe = if ($svcExe -and (Test-Path $svcExe)) { $svcExe } else { $openrgb }
+    $fw = Get-NetFirewallRule -Name 'CanvasLED-OpenRGB' -ErrorAction SilentlyContinue
+    if (-not $fw) { $null = New-NetFirewallRule -Name 'CanvasLED-OpenRGB' -DisplayName 'Canvas LED: block OpenRGB from the network' -Direction Inbound -Action Block -Profile Any -Program $fwExe }
+    elseif (($fw | Get-NetFirewallApplicationFilter).Program -ne $fwExe) { $fw | Set-NetFirewallRule -Program $fwExe }
+  } catch { Write-Host "`nCould not add the firewall rule for OpenRGB: $_" -ForegroundColor Yellow }
+
   # restart everything so exactly one elevated OpenRGB owns the devices and sees the new driver
-  Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Stop-Process -Force
+  # with the OpenRGB service (its MSI or --install adds it), that service is the one copy: stop any other OpenRGB, restart the service
+  $svc = Get-CimInstance Win32_Service -Filter "Name='OpenRGB'" -ErrorAction SilentlyContinue
+  $keep = if ($svc) { [int]$svc.ProcessId } else { 0 }
+  Get-Process -Name ($rivals + @('OpenRGB', 'canvas-led')) -ErrorAction SilentlyContinue | Where-Object { -not $keep -or $_.Id -ne $keep } | Stop-Process -Force
   Start-Sleep 1
-  Write-Host "`nStarting OpenRGB as administrator..."
-  Start-Process $openrgb '--server --server-host 127.0.0.1 --noautoconnect' -WindowStyle Minimized
+  if ($svc) {
+    Write-Host "`nRestarting the OpenRGB service..."
+    $s = Get-Service OpenRGB
+    for ($t = 0; $s.Status -eq 'StartPending' -and $t -lt 60; $t++) { Start-Sleep 1; $s.Refresh() }   # it cannot be stopped while it scans your devices (about 10 s)
+    Restart-Service OpenRGB -Force
+  }
+  else { Write-Host "`nStarting OpenRGB as administrator..."; Start-Process $openrgb '--server --server-host 127.0.0.1 --noautoconnect' -WindowStyle Minimized }
   $t = 0; while (-not (Listening) -and $t++ -lt 30) { Start-Sleep 1 }
   if (-not (Listening)) { throw 'OpenRGB SDK server did not start on port 6742' }
 }

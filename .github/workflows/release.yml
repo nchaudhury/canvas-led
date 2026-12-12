@@ -26,19 +26,20 @@ jobs:
           path: canvas-led-${{ env.TAG }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: canvas-led-${{ env.TAG }}/canvas-led.exe
+          subject-path: canvas-led-${{ env.TAG }}/*.exe
       - name: Bundle and publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mv "canvas-led-$TAG/canvas-led-lite.exe" .
           zip -rq "canvas-led-$TAG.zip" "canvas-led-$TAG"
           cp "canvas-led-$TAG/canvas-led.exe" .
-          sha256sum "canvas-led-$TAG.zip" canvas-led.exe > SHA256SUMS.txt
+          sha256sum "canvas-led-$TAG.zip" canvas-led.exe canvas-led-lite.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
           if [ "$TAG" = latest ]; then
             gh release delete latest --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
-            gh release create latest "canvas-led-$TAG.zip" canvas-led.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+            gh release create latest "canvas-led-$TAG.zip" canvas-led.exe canvas-led-lite.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
               --prerelease --target "$GITHUB_SHA" --title "Canvas LED (latest main)" --notes "Standalone build of ${GITHUB_SHA::7} from main."
           else
-            gh release create "$TAG" "canvas-led-$TAG.zip" canvas-led.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Canvas LED $TAG" --generate-notes
+            gh release create "$TAG" "canvas-led-$TAG.zip" canvas-led.exe canvas-led-lite.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "Canvas LED $TAG" --generate-notes
           fi

@@ -1,7 +1,8 @@
 # Builds canvas-led.exe with Zig's bundled clang (winget install zig.zig). No other dependencies.
-#   ./build.ps1           lean exe (~170 KB); uses an OpenRGB you installed yourself
+#   ./build.ps1           lean exe (~110 KB); uses an OpenRGB you installed yourself
 #   ./build.ps1 -Bundle   standalone exe: also carries a trimmed OpenRGB and the PawnIO setup, unpacked on first run
-param([switch]$Bundle)
+#   ./build.ps1 -Test     build\test_crt.exe: tools\test_fx.c, linked against src\crt.c the same way as the app
+param([switch]$Bundle, [switch]$Test)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is many times slower with the progress bar
 $zig = (Get-Command zig -ErrorAction SilentlyContinue).Source
@@ -10,7 +11,7 @@ $rcflags = @(); $ccflags = @()
 
 if ($Bundle) {
   # Pinned downloads; bump all three hashes together. BUNDLE names the install folder, so a new version unpacks fresh.
-  $name = 'OpenRGB-1.1'
+  $name = 'OpenRGB-1.1'   # shortcut: a running service of an older bundle keeps running until a restart, replace it in --install with the next version bump
   $get = @(
     @{ url = 'https://github.com/CalcProgrammer1/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.zip'; sha = '63291726C6FC84EB479EF2EE752E97E1187F6CE9C49FD27EEE40DED588A8172A'; file = 'openrgb.zip' }
     @{ url = 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe'; sha = '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032'; file = 'PawnIO_setup.exe' }
@@ -58,8 +59,17 @@ if ($Bundle) {
 $res = "$env:TEMP\canvas-led-icon.res"
 & $zig rc @rcflags -fo $res "$PSScriptRoot\src\canvas-led.rc"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& $zig cc -std=gnu17 -O2 -s -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -target x86_64-windows-gnu "-Wl,--subsystem,windows" `
-  @ccflags "$PSScriptRoot\src\main.c" $res -o "$PSScriptRoot\canvas-led.exe" `
-  -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
+$main = 'src\main.c'; $exe = 'canvas-led.exe'; $link = $res, '-Wl,-e,start', '-Wl,--subsystem,windows'
+if ($Test) { $main = 'tools\test_fx.c'; $exe = 'build\test_crt.exe'; $link = @('-Wl,-e,test_start'); $ccflags = @('-DOWN_CRT'); New-Item -ItemType Directory -Force "$PSScriptRoot\build" | Out-Null }
+# The C runtime is Windows' own plus src\crt.c. Two steps, because -nostdlib also takes away the header paths.
+$objs = foreach ($c in $main, 'src\crt.c') {
+  $obj = "$env:TEMP\canvas-led-$([IO.Path]::GetFileNameWithoutExtension($c)).o"
+  & $zig cc -c -std=gnu17 -O2 -fno-stack-protector -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -target x86_64-windows-gnu @ccflags "$PSScriptRoot\$c" -o $obj
+  if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  $obj
+}
+# By API set, never ucrtbase.dll by name: Windows would look for that in the exe's folder first.
+$crt = 'stdio', 'string', 'math', 'heap', 'convert', 'runtime', 'private', 'utility' | ForEach-Object { "-lapi-ms-win-crt-$_-l1-1-0" }
+& $zig cc -s -nostdlib -target x86_64-windows-gnu @objs @link -o "$PSScriptRoot\$exe" -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32 -lkernel32 @crt
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-"{0:N0} KB  canvas-led.exe" -f ((Get-Item "$PSScriptRoot\canvas-led.exe").Length / 1KB)
+"{0:N0} KB  $exe" -f ((Get-Item "$PSScriptRoot\$exe").Length / 1KB)

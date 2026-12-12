@@ -1,5 +1,6 @@
 // Checks the effects and their settings against the app's own source, with no window or hardware:
 //   zig cc -target x86_64-windows-gnu tools/test_fx.c -o test_fx.exe -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
+#define BUNDLE OpenRGB-1.1   // the standalone exe's half too; nothing here runs the install
 #include "../src/main.c"
 #undef NDEBUG
 #include <assert.h>
@@ -12,7 +13,41 @@ static uint32_t at(int e, float a, float t) {
   return fx(e, 0.5f + l * c / CW, 0.5f - l * s / CH, t);
 }
 
+#ifdef OWN_CRT   // build.ps1 -Test: linked against src/crt.c like the app. This is what only the tests need on top of it.
+int printf(const char *f, ...) { va_list a; va_start(a, f); int r = __stdio_common_vfprintf(0, stdout, f, NULL, a); va_end(a); return r; }
+int sprintf(char *b, const char *f, ...) { va_list a; va_start(a, f); int r = __stdio_common_vsprintf(0, b, (size_t)-1, f, NULL, a); va_end(a); return r; }
+void _assert(const char *what, const char *file, unsigned line) { printf("%s:%u: failed: %s\n", file, line, what); fflush(NULL); ExitProcess(3); }
+void __main(void) {}   // where the static runtime would run constructors
+int main(void);
+void test_start(void) { int r = main(); fflush(NULL); ExitProcess(r); }
+#endif
+static DWORD WINAPI deep(LPVOID p) { volatile char b[300000]; b[(size_t)p] = 42; return b[(size_t)p]; }   // far below what Windows has committed of the stack
+
 static int click_at(int x, int y) { return hit(x, y); }   // main has a variable of that name
+
+// Runs one frame at this time on the app's clock and reads what it sent at the other end, up to a marker sent after it.
+// Bit k of the result: controller k got a packet, and its color is in col[k].
+static int frame_at(SOCKET c, double ms, uint32_t col[2]) {
+  G.last.QuadPart = (LONGLONG)(ms * 1000); tick_leds(); assert(send_pkt(G.net.s, 9, 0, NULL, 0));
+  for (int got = 0;;) {
+    uint32_t h[4], ds; uint8_t b[10]; assert(recv_all(c, h, 16) && !memcmp(h, "ORGB", 4));
+    if (h[1] == 9) return got;
+    assert(h[1] < 2 && !(got >> h[1] & 1) && h[2] == 1050 && h[3] == 10 && recv_all(c, b, 10)); memcpy(&ds, b, 4);
+    assert(ds == 10 && b[4] == 1 && !b[5] && !b[9]);
+    col[h[1]] = RGB3(b[6], b[7], b[8]); got |= 1 << h[1];
+  }
+}
+
+// What the server sends on its own: bytes into the app's socket (a header, then n bytes of body), and how many wait there once they have arrived.
+static void srv_send(SOCKET c, const char *magic, uint32_t id, uint32_t size, int hdr, int body) {
+  uint8_t b[700] = {0}; uint32_t h[3] = {0, id, size}; memcpy(b, magic, 4); memcpy(b + 4, h, 12); assert(hdr <= 16 && body <= 600 && (hdr == 16 || !body));
+  assert(send(c, (char *)b, hdr + body, 0) == hdr + body);
+}
+static u_long waiting(u_long want) { u_long a = 0; for (int i = 0; i < 400 && (ioctlsocket(G.net.s, FIONREAD, &a), a < want); i++) Sleep(5); return a; }
+static void relink(SOCKET ls, struct sockaddr_in *sa, SOCKET *c) {   // a fresh connection, as net_thread leaves it after a reconnect
+  DWORD to = 5000; closesocket(*c); assert(G.net.s == INVALID_SOCKET); G.net.s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); G.net.skip = 0;
+  assert(!connect(G.net.s, (struct sockaddr *)sa, sizeof *sa)); *c = accept(ls, NULL, NULL); assert(*c != INVALID_SOCKET); setsockopt(*c, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, 4);
+}
 
 int main(void) {
   fx_defaults(); EVERY_LOOK(l->c1 = 0xffffff; l->c2 = 0)
@@ -91,6 +126,16 @@ int main(void) {
   assert(save_cfg_to(f, 0)); G.nsaved = 0; load_cfg(f, 0);
   assert(G.nsaved == 2 && G.saved[find_saved("dev|loc|0")].own == 0xffffff && G.saved[find_saved("dev|loc|1")].own == (OWN | 0x102030));
   assert(undo_step() && G.net.items[1].own == 0xffffff);
+  // a shape with a name that is not ASCII and a place with decimals survive a layout file
+  uint16_t xy[] = {0, 0, 2, 1}; G.net.items[0].x = 12.34f; G.shapes = calloc(1, sizeof(Shape)); G.nshapes = 1;
+  *G.shapes = (Shape){.key = "dev|loc|0", .name = L"L\xfc" L"fter 1", .w = 3, .h = 2, .n = 2, .xy = xy};
+  assert(save_cfg_to(f, 0)); G.nsaved = G.nshapes = 0; load_cfg(f, 0);
+  assert(G.saved[find_saved("dev|loc|0")].x == 12.34f && G.nshapes == 1 && !wcscmp(G.shapes[0].name, L"L\xfc" L"fter 1") && !strcmp(G.shapes[0].key, "dev|loc|0"));
+  assert(G.shapes[0].w == 3 && G.shapes[0].h == 2 && G.shapes[0].n == 2 && !memcmp(G.shapes[0].xy, xy, sizeof xy)); G.nshapes = 0;
+  // the C runtime functions src/crt.c stands in for: text that does not fit is cut off and ended
+  wchar_t w[32]; char nc[4]; assert(swprintf(w, 32, L"%.*ls %g %g", 3, L"Device", 12.5, 7.0) == 10 && !wcscmp(w, L"Dev 12.5 7"));
+  assert(swprintf(w, 4, L"%ls", L"Device") < 0 && !wcscmp(w, L"Dev") && snprintf(nc, 4, "%s", G.saved[0].key) == 9 && !strcmp(nc, "dev") && hypotf(3, 4) == 5);
+  DWORD code = 0; HANDLE th = CreateThread(NULL, 0, deep, NULL, 0, NULL); assert(th && !WaitForSingleObject(th, 5000) && GetExitCodeThread(th, &code) && code == 42);
   // several selected devices: they move, scale and hide as one and keep their arrangement; the others stay put
   push_item(&G.net.items, &G.net.nitems); Item *i0 = &G.net.items[0], *i1 = i0 + 1, *i2 = i0 + 2;
   for (int k = 0; k < 3; k++) { i0[k].gw = k == 1 ? 4 : 2; i0[k].gh = 1; i0[k].sx = i0[k].sy = 5; i0[k].x = 100 + 40 * k; i0[k].y = 50; }
@@ -140,9 +185,113 @@ int main(void) {
   gx = G.panel.left - 6; DRAG_TO(0); assert(rw(G.panel) == 1264 - 548); gx = G.panel.left - 6; DRAG_TO(1263); assert(rw(G.panel) == 312);
   // the Razer ARGB controller, and only its control interface, is found from the location OpenRGB reports (rdstr turned each # into a space)
   char path[128];
-  assert(razer_argb_path("HID: \\\\?\\HID VID_1532&PID_0F1F&MI_00 a&1dc23e7b&0&0000 {4d1e55b2}", path) && !strcmp(path, "\\\\?\\HID#VID_1532&PID_0F1F&MI_00#a&1dc23e7b&0&0000#{4d1e55b2}"));
+  assert(razer_argb_path("HID: \\\\?\\HID VID_1532&PID_0F1F&MI_00 a&12345678&0&0000 {4d1e55b2}", path) && !strcmp(path, "\\\\?\\HID#VID_1532&PID_0F1F&MI_00#a&12345678&0&0000#{4d1e55b2}"));
   assert(razer_argb_path("HID: \\\\?\\hid vid_1532&pid_0f1f&mi_00 a {b}", path));
   assert(!razer_argb_path("HID: \\\\?\\HID VID_1532&PID_0F1F&MI_01 a {b}", path) && !razer_argb_path("HID: \\\\?\\HID VID_1532&PID_00B3&MI_00 a {b}", path));
   assert(!razer_argb_path("HID: mock/Razer", path) && !razer_argb_path("", path));
-  _wremove(f); puts("OK");
+  assert(launch_how(0) == LAUNCH_EXE);                        // no service: zip install, or the bundle's first run
+  assert(launch_how(SERVICE_STOPPED) == LAUNCH_SERVICE);
+  assert(launch_how(SERVICE_START_PENDING) == LAUNCH_WAIT);   // still scanning devices
+  assert(launch_how(SERVICE_RUNNING) == LAUNCH_WAIT);
+  assert(launch_how(SERVICE_STOP_PENDING) == LAUNCH_WAIT);
+  assert(launch_how((DWORD)-1) == LAUNCH_WAIT);               // could not ask: never guess
+  // only a service that runs from our own folder may be repointed
+  const wchar_t *ours = L"C:\\Program Files\\Canvas LED\\OpenRGB-1.1";
+  assert(our_service(L"\"C:\\Program Files\\Canvas LED\\OpenRGB-1.1\\OpenRGB.exe\"", ours));
+  assert(our_service(L"\"c:\\program files\\canvas led\\OpenRGB-1.0\\OpenRGB.exe\"", ours));   // an older bundle
+  assert(our_service(L"C:\\Program Files\\Canvas LED\\OpenRGB-1.1\\OpenRGB.exe", ours));        // added by hand without quotes
+  assert(!our_service(L"\"C:\\Program Files\\OpenRGB\\OpenRGB.exe\"", ours));                   // the MSI's
+  assert(!our_service(L"\"C:\\Program Files\\Canvas LED 2\\OpenRGB.exe\"", ours) && !our_service(L"", ours));
+  // RAM and GPU are slow
+  assert(ctrl_slow(1, "") && ctrl_slow(2, "") && ctrl_slow(0, "I2C: bus 0, address 0x71") && !ctrl_slow(5, "HID: x"));
+  static const int rates[] = {30, 50, 60, 97, 144};
+  for (int k = 0; k < 10; k++) {   // the cap holds on average at any frame rate, with even frames and with ones up to 1 ms early or late
+    Ctrl s = {.slow = 1}, q = {0}; int a = 0, b = 0, fps = rates[k / 2];
+    for (int i = 0; i < fps * 10; i++) { double ms = 5000 + i * 1000.0 / fps + k % 2 * (rnd(i, 0) / 32768.0 - 1); a += ctrl_due(&s, ms); b += ctrl_due(&q, ms); }
+    assert(abs(a - 300) <= 3 && b == fps * 10);
+  }
+  Ctrl late = {.slow = 1, .next = 100}; assert(ctrl_due(&late, 5000) && !ctrl_due(&late, 5017) && ctrl_due(&late, 5034));   // no burst after a pause
+  // what a server receives from a fast controller (0) and a slow one (1) that show the same color
+  WSADATA wsa; assert(!WSAStartup(MAKEWORD(2, 2), &wsa));
+  struct sockaddr_in sa = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; int sl = sizeof sa; DWORD to = 5000;
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); assert(!bind(ls, (struct sockaddr *)&sa, sl) && !listen(ls, 1) && !getsockname(ls, (struct sockaddr *)&sa, &sl));
+  G.net = (Net){.s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), .nctrl = 2, .ctrls = calloc(2, sizeof(Ctrl)), .frame = calloc(52, 1), .prev = calloc(52, 1), .frame_len = 52};
+  for (uint32_t k = 0; k < 2; k++) {
+    Item *it = push_item(&G.net.items, &G.net.nitems); it->ctrl = k; it->n = it->gw = it->gh = 1; it->gx = calloc(1, 2); it->gy = calloc(1, 2); it->col = calloc(1, 4); default_scale(it);
+    uint32_t h[5] = {0, k, 1050, 10, 10}; memcpy(h, "ORGB", 4); memcpy(G.net.frame + 26 * k, h, 20); G.net.frame[26 * k + 20] = 1;
+    G.net.ctrls[k] = (Ctrl){.n = 1, .off = 26 * k, .slow = k};
+  }
+  assert(!connect(G.net.s, (struct sockaddr *)&sa, sl)); SOCKET c = accept(ls, NULL, NULL); assert(c != INVALID_SOCKET);
+  setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, 4);
+  fx_defaults(); G.effect = CYCLE; G.blink = NULL; G.qpf.QuadPart = 1000000; G.last_send = 0;
+  double ms = 5000, step = 1000.0 / 60; uint32_t col[2]; int got = frame_at(c, ms, col), slow = 0, i = 0; assert(got == 3);
+  for (; i < 600 || got != 1 || ms - G.last_send > 500; i++) {   // moving, until a frame that skipped the slow one, well before the next keepalive
+    *clk() += 0.05; got = frame_at(c, ms += step, col); slow += got >> 1; assert(got & 1 && col[0] == G.net.items[0].col[0]);
+  }
+  assert(abs(slow - i / 2) <= i / 60 + 3 && col[1] != col[0]);
+  double froze = ms; do got = frame_at(c, ms += step, col); while (!got);   // frozen: the slow one still gets the last color, by itself and soon
+  assert(got == 2 && ms - froze <= 2 * 1000.0 / SLOW_FPS && col[1] == col[0] && col[0] == G.net.items[0].col[0]);
+  double full = G.last_send; do got = frame_at(c, ms += step, col); while (!got);   // then nothing at all until the keepalive, which is for both
+  assert(got == 3 && ms - full > 1000 && ms - full < 1001 + step);
+  for (i = slow = 0; i < 300; i++) {   // the app at 30 fps, frames up to 1 ms early or late, keepalives in between: the slow one gets them all
+    *clk() += 0.05; slow += frame_at(c, ms + (i + 1) * 1000.0 / 30 + rnd(i, 0) / 32768.0 - 1, col) >> 1;
+  }
+  ms += 10000; assert(slow >= 297);
+  G.net.items[1].own = OWN | 0x102030; for (i = 0; i < 6; i++) frame_at(c, ms += step, col);
+  for (i = slow = 0; i < 300; i++) {   // one moves, the other does not: that one gets the keepalive, on time, and nothing else
+    full = G.last_send; *clk() += 0.05; got = frame_at(c, ms += step, col); slow += got >> 1; assert(got == (G.last_send != full ? 3 : 1) && ms - G.last_send < 1001);
+  }
+  assert(slow == 4 || slow == 5); assert(col[1] == 0x102030);
+  // packets the server sends on its own: only id 100 (device list changed) reconnects; others are dropped, however their body arrives
+  srv_send(c, "ORGB", 160, 600, 16, 100); assert(waiting(116) == 116);   // the header and a part of the body
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 500 && !waiting(0));
+  { char z[300] = {0}; assert(send(c, z, 300, 0) == 300); } assert(waiting(300) == 300);
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 200 && !waiting(0));
+  { char z[200] = {0}; assert(send(c, z, 200, 0) == 200); } srv_send(c, "ORGB", 161, 0, 16, 0); assert(waiting(216) == 216);   // the end of it, then a whole packet
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 0 && !waiting(0));
+  srv_send(c, "ORGB", 160, 8, 10, 0); assert(waiting(10) == 10);   // a header that is only partly there stays in the socket
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && waiting(0) == 10);
+  { uint8_t z[16]; uint32_t h[4] = {0, 0, 160, 8}; memcpy(z, h, 16); assert(send(c, (char *)z + 10, 6, 0) == 6); } assert(waiting(16) == 16);   // its rest
+  frame_at(c, ms += step, col); assert(G.net.s != INVALID_SOCKET && G.net.skip == 8 && !waiting(0));
+  { char z[8] = {0}; assert(send(c, z, 8, 0) == 8); } frame_at(c, ms += step, col); assert(G.net.skip == 0);
+  { char z[300] = {0}; srv_send(c, "ORGB", 160, 300, 16, 0); assert(send(c, z, 300, 0) == 300); } srv_send(c, "ORGB", 100, 0, 16, 0); assert(waiting(332) == 332);   // two at once, id 100 second
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET && GetTickCount() - G.last_try >= 3000);   // reconnects at once
+  relink(ls, &sa, &c); srv_send(c, "ORGX", 160, 4, 16, 0); assert(waiting(16) == 16);   // a wrong magic closes it, to retry in 3 s
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET && GetTickCount() - G.last_try < 1000);
+  relink(ls, &sa, &c); srv_send(c, "ORGB", 160, (16u << 20) + 1, 16, 0); assert(waiting(16) == 16);   // so does a size over 16 MB
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET);
+  Net had = G.net; G.net = (Net){.s = INVALID_SOCKET};   // connected before OpenRGB found a device: the packet that reports one still reconnects
+  relink(ls, &sa, &c); G.last.QuadPart += 1000; tick_leds(); assert(G.net.s != INVALID_SOCKET);
+  srv_send(c, "ORGB", 100, 0, 16, 0); assert(waiting(16) == 16);
+  G.last.QuadPart += 1000; tick_leds(); assert(G.net.s == INVALID_SOCKET && GetTickCount() - G.last_try >= 3000);
+  G.net = had; relink(ls, &sa, &c);
+  to = 50; setsockopt(G.net.s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, 4);   // a server that stops reading: the connection is closed, the app goes on
+  for (i = 0; i < 1000000 && G.net.s != INVALID_SOCKET; i++) { G.last.QuadPart += 2000000; tick_leds(); }
+  assert(G.net.s == INVALID_SOCKET);
+  for (int told = 0; told < 2; told++) {   // a device found while the list is being read: the answer still arrives, and the list is read again right after
+    relink(ls, &sa, &c); Net *n = calloc(1, sizeof *n); uint32_t len = 0; uint8_t *b; assert(n);
+    srv_send(c, "ORGB", 160, 8, 16, 8); if (told) srv_send(c, "ORGB", 100, 0, 16, 0);
+    srv_send(c, "ORGB", 40, 4, 16, 4); b = recv_pkt(G.net.s, 40, &len, &n->again); assert(b && len == 4 && n->again == told && !waiting(0)); free(b);
+    n->s = G.net.s; wndproc(NULL, WM_NET, 0, (LPARAM)n); assert((G.net.s == INVALID_SOCKET) == told && (!told || GetTickCount() - G.last_try >= 3000)); net_close();
+  }
+  closesocket(c); closesocket(ls);
+  {  // what a controller may claim: 3 zones of 30000 give no items (the result only), 1025 resizable empty zones give none, 2 zones of 30 are taken
+    Net t = {0}; t.ctrls = calloc(2, sizeof(Ctrl)); assert(t.ctrls);
+    uint32_t cnts[3][3] = {{30000, 30000, 30000}, {0}, {30, 30, 0}}; int nz[3] = {3, 1025, 2};
+    for (int v = 0; v < 3; v++) {
+      static uint8_t b[32768]; uint8_t *p = b; uint16_t u;
+#define P16(x) (u = (uint16_t)(x), memcpy(p, &u, 2), p += 2)
+#define P32(x) (memcpy(p, (uint32_t[]){(uint32_t)(x)}, 4), p += 4)
+#define PS(s) (P16(sizeof s), memcpy(p, s, sizeof s), p += sizeof s)
+      P32(0); P32(0); PS("Dev"); PS("V"); PS("D"); PS("1"); PS("S"); PS("test:none"); P16(0); P32(0); P16(nz[v]);
+      for (int z = 0; z < nz[v]; z++) { PS("Z"); P32(0); P32(0); P32(v == 1); P32(cnts[v][z % 3]); P16(0); P16(0); }
+      P16(0); P16(cnts[v][0] + cnts[v][1] + cnts[v][2]);
+      assert(p - b <= (int)sizeof b);
+      int r = parse_ctrl(&t, INVALID_SOCKET, 0, b, (uint32_t)(p - b), 4);
+      if (v == 2) assert(r == 60 && t.nitems == 2); else assert(r == 0 && t.nitems == 0);
+    }
+    for (int k = 0; k < t.nitems; k++) free_item(&t.items[k]);
+    free(t.items); free(t.ctrls);
+  }
+  DeleteFileW(f); puts("OK");
 }
