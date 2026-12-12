@@ -138,5 +138,11 @@ int main(void) {
   G.W = 846; layout(); assert(rw(G.panel) == 312); G.W = 1264; layout(); assert(rw(G.panel) == 512);   // a small window only borrows the space
   assert(save_cfg_to(f, 1)); G.side = 0; load_cfg(f, 0); assert(!G.side); load_cfg(f, 1); assert(G.side == 512);
   gx = G.panel.left - 6; DRAG_TO(0); assert(rw(G.panel) == 1264 - 548); gx = G.panel.left - 6; DRAG_TO(1263); assert(rw(G.panel) == 312);
+  // the Razer ARGB controller, and only its control interface, is found from the location OpenRGB reports (rdstr turned each # into a space)
+  char path[128];
+  assert(razer_argb_path("HID: \\\\?\\HID VID_1532&PID_0F1F&MI_00 a&1dc23e7b&0&0000 {4d1e55b2}", path) && !strcmp(path, "\\\\?\\HID#VID_1532&PID_0F1F&MI_00#a&1dc23e7b&0&0000#{4d1e55b2}"));
+  assert(razer_argb_path("HID: \\\\?\\hid vid_1532&pid_0f1f&mi_00 a {b}", path));
+  assert(!razer_argb_path("HID: \\\\?\\HID VID_1532&PID_0F1F&MI_01 a {b}", path) && !razer_argb_path("HID: \\\\?\\HID VID_1532&PID_00B3&MI_00 a {b}", path));
+  assert(!razer_argb_path("HID: mock/Razer", path) && !razer_argb_path("", path));
   _wremove(f); puts("OK");
 }

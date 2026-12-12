@@ -23,6 +23,7 @@
 2. `50 SET_CLIENT_NAME`, then `0 REQUEST_CONTROLLER_COUNT`.
 3. `1 REQUEST_CONTROLLER_DATA` for each controller: parse the zones (name, type, count, matrix map) and the LED/color counts.
 4. `1100 SETCUSTOMMODE`, plus `1101 UPDATEMODE` with the parsed "Direct" mode. OpenRGB 0.9 does not apply SETCUSTOMMODE by itself.
+   - Razer's ARGB controller (1532:0F1F) is first put in software mode with one HID report sent straight to it. OpenRGB 1.1 leaves it in hardware mode after a power cycle, where channels can stay dark or frozen ([OpenRGB #6044](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6044)).
 5. Each frame: one `1050 UPDATELEDS` packet per controller. All packets go out in a single `send()`, and only when the colors changed (plus a 1 s keepalive).
 6. `1000 RESIZEZONE` sets the LED count of an ARGB strip from the app. Any unsolicited packet from the server (`100 DEVICE_LIST_UPDATED`) triggers a re-enumeration.
 
