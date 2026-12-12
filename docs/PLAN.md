@@ -34,6 +34,7 @@
   - Matrix zone: the OpenRGB matrix map.
   - Single zone: 1 x 1.
 - An item has a position, separate X and Y scales and a rotation in 90° steps.
+- A device follows the effect, or shows its own static color (an `own` line in the config), which the effect's brightness does not touch.
 - The layout is saved to `canvas-led.cfg` next to the exe, keyed by `device|location|zone`. Writes go to a temp file and are then renamed into place.
 
 ## Effects

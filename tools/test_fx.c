@@ -66,5 +66,14 @@ int main(void) {
   fputs("effect\t1\npreset\t1\t3\t1\t-1 nan 1ffffff 0 9 999 9 nan 7 nan 0 -3\npreset\t10\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t-1\t0\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t1\t4\t1\t1 1 0 0 0 0 0 0 0 0 9 9\npreset\t2\t1\t1\t1 1\n", o); fclose(o); load_cfg(f, 0);
   Look want = {0, 0, 0xffffff, 0, 1, 360, 1, 0, 1, 60, 0};
   assert(G.slot[WAVE] == 3 && !memcmp(look(WAVE), &want, sizeof want) && G.t[WAVE][3] == 0 && G.slot[SWEEP] == 0);   // clamped, and lines that make no sense are skipped
+  // a device's own color: survives a layout file, replaces the effect on its LEDs, and can be undone
+  G.net.s = INVALID_SOCKET; fx_defaults(); G.effect = SOLID; G.nsaved = 0;
+  for (int k = 0; k < 2; k++) { Item *it = push_item(&G.net.items, &G.net.nitems); sprintf(it->key, "dev|loc|%d", k); it->n = it->gw = it->gh = 1; it->gx = calloc(1, 2); it->gy = calloc(1, 2); it->col = calloc(1, 4); default_scale(it); }
+  tick_leds(); assert(G.net.items[0].col[0] == 0x00e5ff && G.net.items[1].col[0] == 0x00e5ff);
+  checkpoint(0); G.net.items[1].own = OWN | 0x102030; look(SOLID)->bright = 0;
+  tick_leds(); assert(G.net.items[0].col[0] == 0 && G.net.items[1].col[0] == 0x102030);      // also when the effect is dark
+  assert(save_cfg_to(f, 0)); G.nsaved = 0; load_cfg(f, 0);
+  assert(G.nsaved == 2 && G.saved[find_saved("dev|loc|0")].own == 0xffffff && G.saved[find_saved("dev|loc|1")].own == (OWN | 0x102030));
+  assert(undo_step() && G.net.items[1].own == 0xffffff);
   _wremove(f); puts("OK");
 }
