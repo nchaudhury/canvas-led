@@ -21,12 +21,14 @@ jobs:
         run: python -m py_compile tools/import_signalrgb.py tools/mock_openrgb.py
       - name: Smoke test against the mock OpenRGB server
         run: |
+          Set-Content cabinet.dll 'planted'   # must never be loaded from the exe's folder, here or in the elevated --install step
           $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '15' -NoNewWindow -PassThru -RedirectStandardOutput mock.log
           $null = $mock.Handle   # keeps ExitCode readable after exit
           $app = Start-Process ./canvas-led.exe -PassThru
           $mock.WaitForExit()
-          Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+          $died = $app.HasExited; Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
           Get-Content mock.log
+          if ($died) { throw "canvas-led.exe exited early: $($app.ExitCode)" }
           exit $mock.ExitCode
       - name: Unpack the bundle and start its OpenRGB (the runner is admin, like the UAC-elevated path)
         run: |
@@ -35,8 +37,11 @@ jobs:
           if (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO)) { "::warning::PawnIO did not install on this runner" }
           for ($t = 0; $t -lt 30; $t++) {
             $c = New-Object Net.Sockets.TcpClient
-            try { $c.Connect('127.0.0.1', 6742); 'bundled OpenRGB SDK server is up'; exit 0 } catch { Start-Sleep 1 } finally { $c.Close() }
+            try { $c.Connect('127.0.0.1', 6742); break } catch { Start-Sleep 1 } finally { $c.Close() }
           }
+          $on = (Get-NetTCPConnection -LocalPort 6742 -State Listen -ErrorAction SilentlyContinue).LocalAddress
+          if ($on -and "$on" -ne '127.0.0.1') { throw "OpenRGB listens on $on, not just loopback" }
+          if ($on) { 'bundled OpenRGB SDK server is up, loopback only'; exit 0 }
           throw 'bundled OpenRGB did not start its SDK server on 6742'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

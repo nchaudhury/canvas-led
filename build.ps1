@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is many times slower with the progress bar
 $zig = (Get-Command zig -ErrorAction SilentlyContinue).Source
 if (-not $zig) { $zig = (Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter zig.exe | Select-Object -First 1).FullName }
-$rcflags = @(); $ccflags = @(); $libs = @()
+$rcflags = @(); $ccflags = @()
 
 if ($Bundle) {
   # Pinned downloads; bump all three hashes together. BUNDLE names the install folder, so a new version unpacks fresh.
@@ -51,7 +51,7 @@ if ($Bundle) {
   [void][W.Lzms]::CloseCompressor($h)
   $fs = [IO.File]::Create("$b\payload.lzms"); $fs.Write($dst, 0, [int]$n.ToUInt64()); $fs.Close()
   "{0:N1} MB bundle ({1:N1} MB unpacked)" -f ($n.ToUInt64() / 1MB), ($raw.Length / 1MB)
-  $rcflags = @('/dBUNDLE'); $ccflags = @("-DBUNDLE=$name"); $libs = @('-lcabinet')
+  $rcflags = @('/dBUNDLE'); $ccflags = @("-DBUNDLE=$name")
 }
 
 # The icon (tray + window), and with -Bundle the payload, are compiled from src\canvas-led.rc into a temp object and linked in.
@@ -60,6 +60,6 @@ $res = "$env:TEMP\canvas-led-icon.res"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $zig cc -std=gnu17 -O2 -s -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -target x86_64-windows-gnu "-Wl,--subsystem,windows" `
   @ccflags "$PSScriptRoot\src\main.c" $res -o "$PSScriptRoot\canvas-led.exe" `
-  -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32 @libs
+  -luser32 -lgdi32 -lws2_32 -lcomdlg32 -ladvapi32 -lshell32
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 "{0:N0} KB  canvas-led.exe" -f ((Get-Item "$PSScriptRoot\canvas-led.exe").Length / 1KB)
