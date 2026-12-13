@@ -81,7 +81,7 @@ Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean
 Game integrations, a plugin store, macros, cooling, monitoring, an HTML effect engine, and accounts.
 
 ## Testing
-`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets, how layout files store them, the panel, and which controllers each frame is sent to. `build.ps1 -Test` builds it on the same C runtime as the exe, and CI runs both.
+`tools/test_fx.c` includes `src/main.c` and checks the effects, their directions, the presets, how layout files store them, the panel, and which controllers each frame is sent to. `build.ps1 -Test` builds it on the same C runtime as the exe, and CI runs it with and without `-Ubsan`, which stops at undefined behavior.
 
 `tools/mock_openrgb.py` is a fake OpenRGB server that serves keyboard, mouse, ARGB, motherboard and RAM controllers.
 

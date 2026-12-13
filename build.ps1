@@ -2,7 +2,8 @@
 #   ./build.ps1           lean exe (~110 KB); uses an OpenRGB you installed yourself
 #   ./build.ps1 -Bundle   standalone exe: also carries a trimmed OpenRGB and the PawnIO setup, unpacked on first run
 #   ./build.ps1 -Test     build\test_crt.exe: tools\test_fx.c, linked against src\crt.c the same way as the app
-param([switch]$Bundle, [switch]$Test)
+#   ./build.ps1 -Test -Ubsan   the same test, stopping at any undefined behavior
+param([switch]$Bundle, [switch]$Test, [switch]$Ubsan)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is many times slower with the progress bar
 $zig = (Get-Command zig -ErrorAction SilentlyContinue).Source
@@ -61,6 +62,7 @@ $res = "$env:TEMP\canvas-led-icon.res"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $main = 'src\main.c'; $exe = 'canvas-led.exe'; $link = $res, '-Wl,-e,start', '-Wl,--subsystem,windows'
 if ($Test) { $main = 'tools\test_fx.c'; $exe = 'build\test_crt.exe'; $link = @('-Wl,-e,test_start'); $ccflags = @('-DOWN_CRT'); New-Item -ItemType Directory -Force "$PSScriptRoot\build" | Out-Null }
+if ($Ubsan) { $ccflags += '-fsanitize=undefined', '-fsanitize-trap=undefined', '-U_FORTIFY_SOURCE' }   # neither may need a runtime library
 # The C runtime is Windows' own plus src\crt.c. Two steps, because -nostdlib also takes away the header paths.
 $objs = foreach ($c in $main, 'src\crt.c') {
   $obj = "$env:TEMP\canvas-led-$([IO.Path]::GetFileNameWithoutExtension($c)).o"
