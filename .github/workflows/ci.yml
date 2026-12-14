@@ -36,6 +36,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Move-Item canvas-led.exe canvas-led-lite.exe
           ./build.ps1 -Bundle
+      - name: TEMPORARY - list what the build added to the Zig cache
+        run: |
+          $since = (Get-Item build.ps1).LastWriteTime.AddSeconds(1)   # checkout time; restored cache files keep older times
+          Get-ChildItem .zig-cache -Recurse -File | Where-Object LastWriteTime -gt $since | Group-Object DirectoryName |
+            ForEach-Object { '{0,8:N0} KB  {1}  {2}' -f (($_.Group | Measure-Object Length -Sum).Sum / 1KB), ($_.Name -replace '.*\\.zig-cache\\', ''), (($_.Group.Name | Select-Object -First 4) -join ' ') }
       - name: Check that Windows takes every imported DLL from System32, and the lean exe's size
         run: |
           python tools/check_exe.py canvas-led-lite.exe 120
