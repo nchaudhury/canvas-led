@@ -1,8 +1,8 @@
-# Canvas LED
+# Canvas LED: lightweight RGB lighting for Windows
 
-A small, fast RGB lighting app for Windows. Place your fans, strips and devices on a canvas, pick an effect, and every LED takes the color under it.
+A small, fast, free RGB lighting app for Windows, built on OpenRGB. Place your fans, strips and devices on a canvas, pick an effect, and every LED takes the color under it. A lightweight alternative to SignalRGB and iCUE.
 
-![The Canvas LED window with the Wave effect](https://raw.githubusercontent.com/wiki/nchaudhury/canvas-led/images/main-window.png)
+![Canvas LED on Windows: fans, LED strips, RAM and a keyboard on a canvas, lit by the rainbow Wave effect](https://raw.githubusercontent.com/wiki/nchaudhury/canvas-led/images/main-window.png)
 
 ## Get started
 
