@@ -12,18 +12,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Name the runner's CPU, so the Zig cache is only restored on the same model
-        id: cpu
-        run: |
-          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
-          "Runner CPU: $cpu"
-          "model=$($cpu -replace '[^A-Za-z0-9]+', '-')" >> $env:GITHUB_OUTPUT
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-          # A cache from another CPU model misses almost everything (the lean build took 40-50 s instead of 5 s),
-          # and runners vary, so each model keeps its own cache. 'no-mingw' leaves behind the old 100 MB caches.
-          cache-key: no-mingw-${{ steps.cpu.outputs.model }}
+          # One cache shared by every runner CPU model: `zig rc` builds its resource compiler for the host CPU
+          # (about 40 s), so a cache only skips that on a CPU model it has already seen. Each run adds its own.
+          # 'no-mingw' leaves behind the old caches, which had grown to 100 MB.
+          cache-key: no-mingw
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:   # the pinned OpenRGB and PawnIO downloads; build.ps1 still checks their hashes
+          path: |
+            build/openrgb.zip
+            build/PawnIO_setup.exe
+          key: bundle-downloads-${{ hashFiles('build.ps1') }}
       - name: Build (lean, then standalone with the trimmed OpenRGB and PawnIO inside)
         run: |
           ./build.ps1
@@ -51,7 +52,7 @@ jobs:
         run: |
           Set-Content cabinet.dll, ucrtbase.dll 'planted'   # must never be loaded from the exe's folder, here or in the elevated --install step
           "effect`t0`nbright`t1`nc1`tff8800`nrainbow`t0" | Set-Content canvas-led.cfg   # the last-used state, which must be what the LEDs start with
-          $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '15' -NoNewWindow -PassThru -RedirectStandardOutput mock.log
+          $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '10' -NoNewWindow -PassThru -RedirectStandardOutput mock.log   # 10 s: the reconnect check needs 8, plus time for the app to start
           $null = $mock.Handle   # keeps ExitCode readable after exit
           $app = Start-Process ./canvas-led.exe -PassThru
           $mock.WaitForExit()
@@ -64,7 +65,7 @@ jobs:
         run: |
           "effect`t1`nfps`t60" | Set-Content canvas-led.cfg
           foreach ($exe in './canvas-led-lite.exe', './canvas-led.exe') {
-            $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '12', '40' -NoNewWindow -PassThru
+            $mock = Start-Process python -ArgumentList '-u', 'tools/mock_openrgb.py', '6', '40' -NoNewWindow -PassThru   # 6 s of frames is enough to measure; the reconnect is checked above
             $null = $mock.Handle
             $app = Start-Process $exe --tray -PassThru   # no window: painting it must not slow the frames on a runner
             $mock.WaitForExit()
