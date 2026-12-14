@@ -12,10 +12,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Name the runner's CPU, so the Zig cache is only restored on the same model
+        id: cpu
+        run: |
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
+          "Runner CPU: $cpu"
+          "model=$($cpu -replace '[^A-Za-z0-9]+', '-')" >> $env:GITHUB_OUTPUT
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-          cache-key: no-mingw   # leaves behind the old caches, which had grown to 100 MB
+          # A cache from another CPU model misses almost everything (the lean build took 40-50 s instead of 5 s),
+          # and runners vary, so each model keeps its own cache. 'no-mingw' leaves behind the old 100 MB caches.
+          cache-key: no-mingw-${{ steps.cpu.outputs.model }}
       - name: Build (lean, then standalone with the trimmed OpenRGB and PawnIO inside)
         run: |
           ./build.ps1
