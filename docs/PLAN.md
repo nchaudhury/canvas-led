@@ -40,7 +40,7 @@ The standalone exe installs its OpenRGB as a Windows service on first run (one a
   - Single zone: 1 x 1.
 - An item has a position, separate X and Y scales and a rotation in 90° steps.
 - A device follows the effect, or shows its own static color (an `own` line in the config), which the effect's brightness does not touch.
-- The layout is saved to `canvas-led.cfg` next to the exe, keyed by `device|location|zone`. Writes go to a temp file and are then renamed into place.
+- The layout is saved to `canvas-led.cfg` next to the exe, keyed by `device|location|zone`. A name the user gives a device is a `name` line; the key keeps the name OpenRGB reports, so renaming never loses a placement. Writes go to a temp file and are then renamed into place.
 
 ## Effects
 Solid, Wave, Sweep, Breathe, Cycle, Comet, Ripple, Spin, Twinkle, Fire and Ocean Wave.

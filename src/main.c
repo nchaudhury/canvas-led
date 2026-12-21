@@ -59,8 +59,10 @@ enum { SOLID, WAVE, SWEEP, BREATHE, CYCLE, COMET, RIPPLE, SPIN, TWINKLE, FIRE, O
 #define IC_DOWN   L"\xE70D"
 #define IC_RIGHT  L"\xE76C"
 #define IC_CLOSE  L"\xE711"
+#define IC_EDIT   L"\xE70F"
 
 #define OWN 0x1000000u
+#define ALIAS 64   // room for a name the user gives a device, with its end
 typedef struct {
   char key[256];            // "device|location|zone" (or "...zone#k" for a component): persists placement
   wchar_t name[128];
@@ -74,6 +76,7 @@ typedef struct {
   int hidden;               // off the canvas; its LEDs are driven black
   int on;                   // selected; G.sel is the one selected last
   uint32_t own;             // its own static color; with OWN set it shows that instead of the effect
+  wchar_t alias[ALIAS];     // the name the user gave it (empty: none), zeros after its end so undo can compare it
   int lab;                  // where the tag's text starts in name (skips "device: " on multi-zone devices)
   uint8_t *lm; int lw, lh;  // tag text as a coverage mask (NULL = render it on the next full paint)
   RECT lr; int shown;       // tag position; shown = it has a free spot of its own
@@ -91,7 +94,7 @@ typedef struct {
   int again;   // the device list changed while it was being read
 } Net;
 
-typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; uint32_t own; } Pose;   // an item's placement, by key
+typedef struct { char key[256]; float x, y, sx, sy; int rot, hidden; uint32_t own; wchar_t alias[ALIAS]; } Pose;   // an item's placement and name, by key
 // One preset: every setting that belongs to an effect. Each effect has NPRE of them and comes back with the one last used.
 #define NPRE 4
 typedef struct { float speed, bright; uint32_t c1, c2; int rainbow, ang, flip; float px, py, size, fade; } Look;   // size, fade: see FX_SIZE, FX_FADE; ang: degrees, 0 right, 90 up; px, py: the point Ripple and Spin radiate from, 0..1
@@ -125,8 +128,9 @@ static struct {
   RECT view, sec[3]; int closed, scroll, total;   // the panel's cards (FXS, SETS, DEVS) and the window they scroll in; closed: one bit per folded card; total: their height
   RECT grip; int side;                  // the strip that drags the panel wider, and the width asked for, in 96 dpi pixels (0: the narrowest)
   RECT snapr; int snap;                 // the Snap to grid switch under the canvas, and whether it is on
-  RECT dock, dockx, fld[4], rotr[4], colbtn, folr, minus, plus, visr;   // properties of the selected device, below the cards
-  int edit; wchar_t ebuf[8];            // the field being typed into (420 + i, 0 = none) and the text so far; empty: the old value is still selected
+  RECT dock, dockx, namer, fld[4], rotr[4], colbtn, folr, minus, plus, visr;   // properties of the selected device, below the cards
+  int edit; wchar_t ebuf[ALIAS];        // the field being typed into (420 + i, 424 the name, 0 = none) and the text so far; empty: the old value is still selected
+  int typed;                            // the name has been typed into: an empty ebuf then means no name of its own
   RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 3 + k: device k's own, 0 = closed), its HSV
   int row_h;
   Pose saved[MAX_SAVED]; int nsaved;
@@ -306,6 +310,7 @@ static void set_field(int i, float v) {
 //   preset <effect> <slot> <last used> <speed bright c1 c2 rainbow angle flip px py t size fade>   (t: the moment a preset at speed 0 stands still at)
 //   item  <x> <y> <sx> <sy> <rot> [<hidden>] <key>   (hidden is absent in older files)
 //   own   <color> <key>                           (a device that shows its own static color, not the effect)
+//   name  <name> <key>                            (the name the user gave a device)
 //   shape <key> <name> <w> <h> <x,y x,y ...>      (LED coords in physical order)
 //   file  <edited> <path>                         (canvas-led.cfg only: the layout file that was open)
 //   closed <bits>                                 (canvas-led.cfg only: the folded cards)
@@ -315,10 +320,11 @@ static int find_saved(const char *key) {
   return -1;
 }
 static void get_pose(const Item *it, Pose *p) {
-  memcpy(p->key, it->key, sizeof p->key); p->x = it->x; p->y = it->y; p->sx = it->sx; p->sy = it->sy; p->rot = it->rot; p->hidden = it->hidden; p->own = it->own;
+  memcpy(p->key, it->key, sizeof p->key); p->x = it->x; p->y = it->y; p->sx = it->sx; p->sy = it->sy; p->rot = it->rot; p->hidden = it->hidden; p->own = it->own; memcpy(p->alias, it->alias, sizeof p->alias);
 }
 static void put_pose(Item *it, const Pose *p) {
   it->x = p->x; it->y = p->y; it->sx = p->sx; it->sy = p->sy; it->rot = p->rot; it->hidden = p->hidden; it->own = p->own; clamp_item(it);
+  memcpy(it->alias, p->alias, sizeof it->alias); free(it->lm); it->lm = NULL;   // the tag is drawn again with the name
 }
 static void remember_all(void) {
   for (int k = 0; k < G.net.nitems; k++) {
@@ -344,6 +350,10 @@ static int save_cfg_to(const wchar_t *path, int own) {   // own: canvas-led.cfg,
   for (int i = 0; i < G.nsaved; i++)
     fprintf(f, "item\t%.2f\t%.2f\t%.3f\t%.3f\t%d\t%d\t%s\n", G.saved[i].x, G.saved[i].y, G.saved[i].sx, G.saved[i].sy, G.saved[i].rot, G.saved[i].hidden, G.saved[i].key);
   for (int i = 0; i < G.nsaved; i++) if (G.saved[i].own & OWN) fprintf(f, "own\t%06x\t%s\n", G.saved[i].own & 0xffffff, G.saved[i].key);
+  for (int i = 0; i < G.nsaved; i++) if (G.saved[i].alias[0]) {
+    char nm[ALIAS * 3]; WideCharToMultiByte(CP_UTF8, 0, G.saved[i].alias, -1, nm, sizeof nm, NULL, NULL);
+    fprintf(f, "name\t%s\t%s\n", nm, G.saved[i].key);
+  }
   for (int i = 0; i < G.nshapes; i++) {
     Shape *s = &G.shapes[i]; char nm[300];
     WideCharToMultiByte(CP_UTF8, 0, s->name, -1, nm, sizeof nm, NULL, NULL);
@@ -394,11 +404,13 @@ static void load_cfg(const wchar_t *path, int own) {
     else if (own && !strcmp(v[0], "snap")) G.snap = atoi(v[1]) != 0;
     else if (own && !strcmp(v[0], "side")) G.side = clampi(atoi(v[1]), 0, 9999);
     else if (!strcmp(v[0], "item") && (n == 7 || n == 8) && G.nsaved < MAX_SAVED) {
-      typeof(G.saved[0]) *s = &G.saved[G.nsaved++];
+      typeof(G.saved[0]) *s = &G.saved[G.nsaved++]; memset(s, 0, sizeof *s);
       s->x = (float)atof(v[1]); s->y = (float)atof(v[2]); s->sx = clampf((float)atof(v[3]), 0.2f, 60.f);
       s->sy = clampf((float)atof(v[4]), 0.2f, 60.f); s->rot = atoi(v[5]) & 3; s->hidden = n == 8 && atoi(v[6]); s->own = 0xffffff; snprintf(s->key, sizeof s->key, "%s", v[n - 1]);
     } else if (!strcmp(v[0], "own") && n == 3) {
       int i = find_saved(v[2]); if (i >= 0) G.saved[i].own = OWN | (strtoul(v[1], NULL, 16) & 0xffffff);
+    } else if (!strcmp(v[0], "name") && n == 3) {
+      int i = find_saved(v[2]); if (i >= 0) { MultiByteToWideChar(CP_UTF8, 0, v[1], -1, G.saved[i].alias, ALIAS); G.saved[i].alias[ALIAS - 1] = 0; }
     } else if (!strcmp(v[0], "shape") && n == 6) {
       Shape *sh = realloc(G.shapes, (G.nshapes + 1) * sizeof(Shape)); if (!sh) break;
       G.shapes = sh; sh = &sh[G.nshapes]; memset(sh, 0, sizeof *sh);
@@ -496,6 +508,7 @@ static Item *push_item(Item **items, int *n) {
   Item *a = realloc(*items, (*n + 1) * sizeof(Item)); if (!a) return NULL;
   *items = a; memset(&a[*n], 0, sizeof(Item)); a[*n].own = 0xffffff; return &a[(*n)++];
 }
+static const wchar_t *item_name(const Item *it) { return it->alias[0] ? it->alias : it->name + it->lab; }
 static void free_item(Item *it) { free(it->gx); free(it->gy); free(it->col); free(it->lm); }
 static void add_item(Net *n, int ctrl, const char *dev, const char *loc, const char *zone, int nzones, int zi, int led0,
                      uint32_t cnt, uint32_t lmin, uint32_t lmax, int type, uint32_t mh, uint32_t mw, const uint8_t *map) {
@@ -686,7 +699,8 @@ static void adopt(Net *n) {
   if (G.sel >= 0 && G.sel < G.net.nitems) strcpy(G.sel_key, G.net.items[G.sel].key);
   free_net(&G.net); G.net = *n; free(n);
   split_components();
-  G.sel = -1; G.drag = G.edit = 0; G.blink = NULL; if (G.pick > 2) G.pick = 0;
+  G.sel = -1; G.drag = 0; if (G.edit != 424) G.edit = 0;   // a name being typed goes on, or its next letters would be shortcuts
+  G.blink = NULL; if (G.pick > 2) G.pick = 0;
   float fx_ = 4, fy = 8, rowh = 0;   // flow-place items that have no saved position
   for (int k = 0; k < G.net.nitems; k++) if (find_saved(G.net.items[k].key) >= 0) { fy = CH - 24; break; }
   for (int k = 0; k < G.net.nitems; k++) {
@@ -700,6 +714,7 @@ static void adopt(Net *n) {
     }
     clamp_item(it);
   }
+  if (G.sel < 0) G.edit = 0;
   G.full = 1;
 }
 static void resize_zone(Item *it, int delta) {  // ARGB strip length lives in OpenRGB; re-enumerate after
@@ -1007,6 +1022,7 @@ static void layout(void) {
   SetRect(&G.dock, G.panel.left, G.panel.bottom - dh, G.panel.right, G.panel.bottom);
   SetRect(&G.view, G.panel.left, G.panel.top, G.panel.right, G.dock.top - (ns ? S(8) : 0));
   if (!ns) y = H; else y = G.dock.top;
+  SetRect(&G.namer, x - S(8), y + S(9), x + w - S(28), y + (ns == 1 ? S(33) : 0));   // empty with several selected
   SetRect(&G.dockx, x + w - S(22), y + S(12), x + w + S(6), y + S(40));
   four(G.fld, x, w, y + S(60), S(32)); y += S(102);
   if (ns == 1) {
@@ -1064,7 +1080,7 @@ static RECT handle_px(RECT r) {  // grab area of the resize corner; never more t
 
 // Name tags. The text is rendered once into an 8-bit mask, so every frame can blend it over the live canvas without GDI.
 static void label_mask(Item *it) {   // draws in the top-left of the back buffer: only call before a full repaint
-  const wchar_t *s = it->name + it->lab; int w = mini(text_w(G.f_small, s), S(200)), h = S(20);
+  const wchar_t *s = item_name(it); int w = mini(text_w(G.f_small, s), S(200)), h = S(20);
   fill(0, 0, w, h, 0); txt(G.f_small, 0xffffff, 0, 0, w, h, s, DT_END_ELLIPSIS);
   it->lw = it->lh = 0;
   if (!(it->lm = malloc((size_t)w * h + 1))) return;
@@ -1308,9 +1324,9 @@ static void paint_panel(void) {
     if (it->on || i == hot_item()) rrect(G.list.left, y, rw(G.list), h, S(6), it->on ? C_HOT : C_RAISE);
     if (it->hidden) txt(G.f_icon, C_DIM, x, y, w, h, IC_HIDE, DT_RIGHT);
     else { swprintf(b, 160, L"%d", it->n); txt(G.f_small, C_DIM, x, y, w, h, b, DT_RIGHT); }
-    txt(G.f_ui, it->hidden ? C_DIM : C_TEXT, x, y, w - S(40), h, it->name + it->lab, DT_END_ELLIPSIS);
+    txt(G.f_ui, it->hidden ? C_DIM : C_TEXT, x, y, w - S(40), h, item_name(it), DT_END_ELLIPSIS);
     if (it->lab) {   // zone first, then its device: several zones of one long-named device must not look alike
-      int zw = text_w(G.f_ui, it->name + it->lab) + S(8); swprintf(b, 160, L"%.*ls", it->lab - 2, it->name);
+      int zw = text_w(G.f_ui, item_name(it)) + S(8); swprintf(b, 160, L"%.*ls", it->lab - 2, it->name);
       if (zw < w - S(60)) txt(G.f_small, it->hidden ? C_OFF : C_DIM, x + zw, y, w - S(40) - zw, h, b, DT_END_ELLIPSIS);
     }
   }
@@ -1324,8 +1340,19 @@ static void paint_props(void) {   // the selected device's properties; with seve
   card(G.dock, 48);
   if (ns > 1) swprintf(b, 160, L"%d devices", ns);
   else MultiByteToWideChar(CP_UTF8, 0, it->key, (int)strcspn(it->key, "|"), dev, 127);   // the device this zone or component belongs to
-  const wchar_t *nm = ns > 1 ? b : it->name + it->lab; int sub = dev[0] && wcscmp(nm, dev);
-  txt(G.f_title, C_TEXT, x, G.dock.top + S(12), w - S(32), S(20), nm, DT_END_ELLIPSIS);
+  const wchar_t *nm = ns > 1 ? b : item_name(it); int sub = dev[0] && wcscmp(nm, dev);
+  if (ns > 1) txt(G.f_title, C_TEXT, x, G.dock.top + S(12), w - S(32), S(20), nm, 0);
+  else {
+    RECT r = G.namer; int ed = G.edit == 424, hot = G.hover == 424, typing = ed && G.typed, nw = rw(r) - S(16) - (ed ? 0 : S(20));   // room for the name; the pencil follows it
+    if (ed || hot) rrect(r.left, r.top, rw(r), rh(r), S(6), ed ? C_RAISE : C_HOT);
+    if (ed) rshape(r.left, r.top, rw(r), rh(r), S(6), S(1), 0xffffff, 256);
+    if (typing) nm = G.ebuf[0] ? G.ebuf : it->name + it->lab;   // all erased: the name it goes back to
+    int tw = text_w(G.f_title, nm), over = tw > nw; if (over) tw = nw;
+    if (ed && !typing) fill(x - S(2), r.top + S(3), tw + S(4), rh(r) - S(6), 0x5a5a5a);   // selected: typing replaces it
+    txt(G.f_title, typing && !G.ebuf[0] ? C_DIM : C_TEXT, x, r.top, nw, rh(r), nm, typing && over && G.ebuf[0] ? DT_RIGHT : DT_END_ELLIPSIS);   // the end stays in view while typing
+    if (typing) fill(x + (G.ebuf[0] ? tw + S(1) : -S(1)), r.top + S(4), S(1), rh(r) - S(8), 0xffffff);
+    if (!ed) txt(G.f_mark, hot ? C_TEXT : C_DIM, x + tw + S(8), r.top, S(12), rh(r), IC_EDIT, DT_CENTER | DT_NOCLIP);
+  }
   swprintf(b, 160, L"%d LED%ls%ls%ls", leds, leds == 1 ? L"" : L"s", sub ? L" \x00b7 " : L"", sub ? dev : L"");
   txt(G.f_small, C_DIM, x, G.dock.top + S(32), w - S(32), S(18), b, DT_END_ELLIPSIS);
   if (G.hover == 405) rrect(G.dockx.left, G.dockx.top, rw(G.dockx), rh(G.dockx), S(6), C_HOT);
@@ -1359,7 +1386,7 @@ static void paint_props(void) {   // the selected device's properties; with seve
 }
 static void paint_bar(void) {   // under the canvas: what the mouse and keys do right now, and the snap switch
   static const wchar_t *IDLE[] = {L"Click", L"Edit", L"Drag", L"Move", L"Ctrl+Click", L"Multi-select", L"Ctrl+Z", L"Undo", NULL},
-                       *ONE[] = {L"Scroll", L"Resize", L"R", L"Rotate", L"H", L"Hide", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", NULL},
+                       *ONE[] = {L"Scroll", L"Resize", L"R", L"Rotate", L"H", L"Hide", L"F2", L"Rename", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", NULL},
                        *MANY[] = {L"Scroll", L"Resize", L"H", L"Hide", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", NULL};
   int ns = nsel(), x = G.info.left + S(12), end = G.snapr.left - S(16), h = S(22), y = (G.info.top + G.info.bottom - h) / 2;
   card(G.info, 18);
@@ -1434,6 +1461,7 @@ static int hit(int x, int y) {
   int ns = nsel();
   if (ns && PtInRect(&G.dock, p)) {
     if (PtInRect(&G.dockx, p)) return 405;
+    if (PtInRect(&G.namer, p)) return 424;
     if (PtInRect(&G.visr, p)) return 403;
     float b[4]; int box = sel_box(b, b + 1, b + 2, b + 3);
     for (int i = 0; i < 4; i++) {
@@ -1521,8 +1549,14 @@ static void transform(Item *it, int rot, float k) {  // rotate/scale about the i
   clamp_item(it); mark_dirty();
 }
 static void edit_end(int keep) {   // closes the field being typed into
-  if (keep && G.edit && G.ebuf[0]) { checkpoint(0); set_field(G.edit - 420, wcstof(G.ebuf, NULL)); mark_dirty(); }
-  G.edit = 0; G.ebuf[0] = 0;
+  if (keep && G.edit == 424 && G.typed) {
+    Item *it = &G.net.items[G.sel]; const wchar_t *s = G.ebuf; while (*s == ' ') s++;
+    size_t n = wcslen(s); while (n && s[n - 1] == ' ') n--;
+    checkpoint(0); memset(it->alias, 0, sizeof it->alias); memcpy(it->alias, s, n * sizeof *s);
+    free(it->lm); it->lm = NULL; mark_dirty(); G.full = 1;
+  }
+  else if (keep && G.edit && G.ebuf[0]) { checkpoint(0); set_field(G.edit - 420, wcstof(G.ebuf, NULL)); mark_dirty(); }
+  G.edit = G.typed = 0; G.ebuf[0] = 0;
 }
 static HFONT font(float px, int weight, const wchar_t *face, const wchar_t *older) {   // older: the face to use before Windows 11
   for (int i = 0;; i++) {
@@ -1681,6 +1715,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     else if (h == 300 || h == 301) { checkpoint(0); G.pick = h - 299; pick_sync(); }
     else if (h == 404) { checkpoint(0); G.pick = 3 + G.sel; pick_sync(); }
     else if (h == 405) select_only(-1);
+    else if (h == 424) G.edit = 424;
     else if (h == 406) { G.net.items[G.sel].own ^= OWN; mark_dirty(); }
     else if (h >= 410 && h < 414) transform(&G.net.items[G.sel], h - 410 - G.net.items[G.sel].rot, 1);
     else if (h >= 420 && h < 424) {   // drag to change it, click to type; the drag's own step is already on the undo list
@@ -1748,7 +1783,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (LOWORD(lp) == HTCLIENT) {
       POINT p; GetCursorPos(&p); ScreenToClient(hwnd, &p);
       int h = G.drag == 2 ? 500 : G.drag == 4 ? 704 : G.drag >= 20 ? 400 + G.drag : G.drag ? 0 : hit(p.x, p.y);
-      if (h == 500 || h == 704 || (h >= 420 && h < 424)) { SetCursor(LoadCursor(NULL, h == 500 ? IDC_SIZENWSE : h == G.edit ? IDC_IBEAM : IDC_SIZEWE)); return TRUE; }
+      if (h == 500 || h == 704 || (h >= 420 && h <= 424)) { SetCursor(LoadCursor(NULL, h == 500 ? IDC_SIZENWSE : h == G.edit || h == 424 ? IDC_IBEAM : IDC_SIZEWE)); return TRUE; }
     }
     break;
   case WM_MOUSELEAVE: G.tracking = 0; if (G.hover) { G.hover = 0; redraw(); } return 0;
@@ -1765,6 +1800,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(hwnd, &p);
     int d = GET_WHEEL_DELTA_WPARAM(wp), h = hit(p.x, p.y);
     if (h >= 2000 || h == 500) {
+      edit_end(1);   // before the selection can change under the field
       if (h != 500 && !G.net.items[h - 2000].on) select_only(h - 2000);
       G.in_list = 0; checkpoint(1);
       float k = powf(1.1f, d / 120.f), bx, by, bw, bh;
@@ -1779,14 +1815,23 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
   case WM_CHAR: {   // only a field being typed into takes text; the keys below do the rest
     size_t n = wcslen(G.ebuf); if (!G.edit) return 0;
-    if ((wp >= '0' && wp <= '9') || wp == '.') { if (n < 6) { G.ebuf[n] = (wchar_t)wp; G.ebuf[n + 1] = 0; } }
+    if (G.edit == 424 && (wp >= ' ' || wp == VK_BACK)) {   // two halves of a character outside the BMP come one by one, and go together
+      if (wp == VK_BACK) { if (n > 1 && IS_LOW_SURROGATE(G.ebuf[n - 1])) n--; if (n) G.ebuf[n - 1] = 0; }
+      else if (IS_LOW_SURROGATE(wp) ? n && IS_HIGH_SURROGATE(G.ebuf[n - 1]) : wp != 127 && n + IS_HIGH_SURROGATE(wp) < ALIAS - 1) { G.ebuf[n] = (wchar_t)wp; G.ebuf[n + 1] = 0; }
+      G.typed = 1;
+    }
+    else if ((wp >= '0' && wp <= '9') || wp == '.') { if (n < 6) { G.ebuf[n] = (wchar_t)wp; G.ebuf[n + 1] = 0; } }
     else if (wp == VK_BACK && n) G.ebuf[n - 1] = 0;
-    else if (wp == VK_TAB) { int i = G.edit - 420, k = GetKeyState(VK_SHIFT) < 0 ? 3 : 1; edit_end(1); G.edit = 420 + (i + k) % 4; }
-    else if (wp == VK_RETURN || wp == VK_ESCAPE) edit_end(wp == VK_RETURN);
+    else if (wp == VK_TAB && G.edit < 424) { int i = G.edit - 420, k = GetKeyState(VK_SHIFT) < 0 ? 3 : 1; edit_end(1); G.edit = 420 + (i + k) % 4; }
+    else if (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB) edit_end(wp != VK_ESCAPE);
     redraw(); return 0;
   }
+  case WM_KILLFOCUS: edit_end(1); redraw(); return 0;   // hiding or leaving the window keeps what was typed
   case WM_KEYDOWN:
-    if (G.edit) { if (!ctrl() || wp == VK_CONTROL) return 0; edit_end(1); redraw(); }
+    if (G.edit) {
+      if (!ctrl() || wp == VK_CONTROL || GetKeyState(VK_MENU) < 0) return 0;   // Ctrl with Alt is AltGr, which types letters
+      edit_end(1); redraw();
+    }
     if (ctrl()) {
       if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); redraw(); } }
       else if (wp == 'S' || wp == 'O') layout_file(wp == 'O' ? LOAD : GetKeyState(VK_SHIFT) < 0 ? SAVE_AS : SAVE);
@@ -1794,6 +1839,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (wp == VK_ESCAPE && G.pick) { G.pick = 0; redraw(); return 0; }
     if (G.sel < 0) return 0;
+    if (wp == VK_F2 && nsel() == 1 && !G.drag) { edit_end(0); G.edit = 424; G.pick = 0; redraw(); return 0; }
     if (G.in_list && (wp == VK_UP || wp == VK_DOWN)) {
       select_only(clampi(G.sel + (wp == VK_UP ? -1 : 1), 0, G.net.nitems - 1));
       G.pick = 0; reveal(G.sel);
