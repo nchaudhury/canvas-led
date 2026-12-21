@@ -24,7 +24,7 @@ Already have OpenRGB? `canvas-led-lite.exe` is the same app without it, at about
 | I want to… | Wiki page |
 |---|---|
 | Install, update or remove it | [Installation and Setup](https://github.com/nchaudhury/canvas-led/wiki/Installation-and-Setup) |
-| Move, resize, hide or color devices | [Using the Canvas](https://github.com/nchaudhury/canvas-led/wiki/Using-the-Canvas) |
+| Move, resize, rename, hide or color devices | [Using the Canvas](https://github.com/nchaudhury/canvas-led/wiki/Using-the-Canvas) |
 | Tune an effect | [Effects](https://github.com/nchaudhury/canvas-led/wiki/Effects) |
 | Check my hardware | [Hardware and OpenRGB](https://github.com/nchaudhury/canvas-led/wiki/Hardware-and-OpenRGB) |
 | Bring my SignalRGB layout | [Importing from SignalRGB](https://github.com/nchaudhury/canvas-led/wiki/Importing-from-SignalRGB) |

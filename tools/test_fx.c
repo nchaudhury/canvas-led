@@ -158,6 +158,22 @@ int main(void) {
   select_only(-1); G.scroll = 0; layout(); assert(!rh(G.dock) && click_at(G.fxr[0].left + 5, G.fxr[0].top + 5) == 100 && click_at(G.sec[0].left + 20, G.sec[0].top + 10) == 800);
   int tx = G.fxr[0].left + 5, ty = G.fxr[0].top + 5; G.closed = 1; layout(); assert(click_at(tx, ty) != 100 && G.sec[1].top < ty + 44);
   G.net.items[2].hidden = 1; select_only(2); set_field(0, 5); layout(); assert(click_at(G.fld[0].left + 5, G.fld[0].top + 5) == 0 && click_at(G.visr.left + 5, G.visr.top + 5) == 403);   // hidden: no place to edit, but it can be shown again
+  // renaming: click the name (or F2) and type; saved with the layout, undone like any change, and never mistaken for shortcuts
+  #define KEY(c) wndproc(NULL, WM_CHAR, c, 0)
+  #define TYPE(s) for (const wchar_t *q = s; *q; q++) KEY(*q)
+  Item *nm = &G.net.items[1]; wcscpy(nm->name, L"Board: Header"); nm->lab = 7; nm->hidden = 0; select_only(1); layout();
+  assert(!wcscmp(item_name(nm), L"Header") && click_at(G.namer.left + 5, G.namer.top + 5) == 424);
+  wndproc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(G.namer.left + 5, G.namer.top + 5)); assert(G.edit == 424);
+  int rot = nm->rot; wndproc(NULL, WM_KEYDOWN, 'R', 0); TYPE(L"  F\xfc" L"r | R#1\t"); assert(!G.edit && nm->rot == rot && !nm->hidden && !wcscmp(item_name(nm), L"F\xfc" L"r | R#1"));   // Tab ends it; no spaces around it
+  assert(save_cfg_to(f, 0)); G.nsaved = 0; load_cfg(f, 0); assert(!wcscmp(G.saved[find_saved(nm->key)].alias, L"F\xfc" L"r | R#1") && !G.saved[find_saved(G.net.items[0].key)].alias[0]);
+  wndproc(NULL, WM_KEYDOWN, VK_F2, 0); TYPE(L"no\x1b"); assert(!G.edit && !wcscmp(item_name(nm), L"F\xfc" L"r | R#1"));      // Esc keeps the old name
+  wndproc(NULL, WM_KEYDOWN, VK_F2, 0); KEY('\r'); assert(!wcscmp(item_name(nm), L"F\xfc" L"r | R#1"));                       // so does Enter with nothing typed
+  wndproc(NULL, WM_KEYDOWN, VK_F2, 0); KEY(VK_BACK); wndproc(NULL, WM_KILLFOCUS, 0, 0); assert(!G.edit && !wcscmp(item_name(nm), L"Header"));   // erased: its own name again
+  assert(undo_step() && !wcscmp(item_name(nm), L"F\xfc" L"r | R#1") && undo_step() && !wcscmp(item_name(nm), L"Header"));
+  wndproc(NULL, WM_KEYDOWN, VK_F2, 0); for (int k = 0; k < 62; k++) KEY('x');
+  TYPE(L"\xd83d\xde00"); assert(wcslen(G.ebuf) == 62); KEY(VK_BACK); TYPE(L"\xd83d\xde00"); assert(wcslen(G.ebuf) == 63); KEY('x'); assert(wcslen(G.ebuf) == 63);   // full, and an emoji is never cut in half
+  KEY(VK_BACK); assert(wcslen(G.ebuf) == 61); TYPE(L"\xd83d\xde00\r"); assert(save_cfg_to(f, 0)); G.nsaved = 0; load_cfg(f, 0); assert(wcslen(nm->alias) == 63 && !wcscmp(G.saved[find_saved(nm->key)].alias, nm->alias));
+  assert(undo_step()); select_toggle(0); layout(); assert(click_at(G.dock.left + 20, G.dock.top + 20) != 424); wndproc(NULL, WM_KEYDOWN, VK_F2, 0); assert(!G.edit);   // one device at a time
   // folded cards are remembered, but not by layout files
   G.closed = 5; assert(save_cfg_to(f, 1)); G.closed = 0; load_cfg(f, 0); assert(!G.closed); load_cfg(f, 1); assert(G.closed == 5);
   // snap to grid: dragging puts the selection's corner on the grid and keeps its arrangement, resizing puts the opposite corner there; off, it follows the mouse
