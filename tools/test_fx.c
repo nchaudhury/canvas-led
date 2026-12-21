@@ -126,6 +126,17 @@ int main(void) {
   assert(save_cfg_to(f, 0)); G.nsaved = 0; load_cfg(f, 0);
   assert(G.nsaved == 2 && G.saved[find_saved("dev|loc|0")].own == 0xffffff && G.saved[find_saved("dev|loc|1")].own == (OWN | 0x102030));
   assert(undo_step() && G.net.items[1].own == 0xffffff);
+  // redo: brings back what undo took, in order, until something else changes; a save or a click that changed nothing does not end it
+  { Item *it = &G.net.items[1]; assert(redo_step() && it->own == (OWN | 0x102030) && !redo_step() && undo_step() && it->own == 0xffffff && !undo_step());
+    for (int k = 1; k < 4; k++) { checkpoint(0); it->x = 10.f * k; mark_dirty(); }
+    assert(!G.nredo && undo_step() && undo_step() && it->x == 10); checkpoint(0); opened(L"x.cfg"); G.file[0] = 0;
+    assert(redo_step() && it->x == 20 && redo_step() && it->x == 30 && !redo_step() && undo_step() && it->x == 20);
+    BYTE ks[256] = {[VK_CONTROL] = 0x80}, up[256] = {0}; SetKeyboardState(ks); wndproc(NULL, WM_KEYDOWN, 'Y', 0); assert(it->x == 30);
+    wndproc(NULL, WM_KEYDOWN, 'Z', 0); assert(it->x == 20); SetKeyboardState(up);
+    checkpoint(2); it->x = 21; mark_dirty(); assert(undo_step() && it->x == 20); checkpoint(2); it->x = 22; mark_dirty();   // a nudge right after an undo is a step of its own
+    assert(!redo_step() && undo_step() && it->x == 20);
+    for (int k = 0; k < 2 * NUNDO; k++) { checkpoint(0); it->x = 100.f + k; mark_dirty(); }
+    int n = 0; while (undo_step()) n++; assert(n == NUNDO); while (redo_step()) n--; assert(!n && it->x == 99.f + 2 * NUNDO); while (undo_step()) {} mark_dirty(); it->x = 0; }
   // a shape with a name that is not ASCII and a place with decimals survive a layout file
   uint16_t xy[] = {0, 0, 2, 1}; G.net.items[0].x = 12.34f; G.shapes = calloc(1, sizeof(Shape)); G.nshapes = 1;
   *G.shapes = (Shape){.key = "dev|loc|0", .name = L"L\xfc" L"fter 1", .w = 3, .h = 2, .n = 2, .xy = xy};

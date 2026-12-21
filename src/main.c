@@ -134,7 +134,7 @@ static struct {
   RECT pop, svr, hur, pre[8], hexr; int pick; float ph, ps, pv;   // color picker popover: which color (1/2, 3 + k: device k's own, 0 = closed), its HSV
   int row_h;
   Pose saved[MAX_SAVED]; int nsaved;
-  Snap undo[NUNDO]; int nundo;
+  Snap undo[NUNDO], redo[NUNDO]; int nundo, nredo;   // redo: what the undos since the last change stepped back from
   Shape *shapes; int nshapes;
   wchar_t file[MAX_PATH]; int edited;   // the layout file Save writes to ("" = none yet), and whether it is behind what is on screen
   DWORD saved_at;                       // tick of the last Save, while its button still says so (0 = it does not)
@@ -427,7 +427,8 @@ static void load_cfg(const wchar_t *path, int own) {
   }
   fclose(f);
 }
-static void mark_dirty(void) { G.dirty = G.edited = 1; G.dirty_at = GetTickCount(); }
+static void touch(void) { G.dirty = G.edited = 1; G.dirty_at = GetTickCount(); }
+static void mark_dirty(void) { touch(); while (G.nredo) free(G.redo[--G.nredo].p); }   // a new change: there is nothing left to redo
 
 // ---------------------------------------------------------------- undo
 static void snap_take(Snap *s) {
@@ -439,31 +440,38 @@ static void snap_take(Snap *s) {
 static int snap_eq(const Snap *a, const Snap *b) {
   return a->effect == b->effect && a->fps == b->fps && !memcmp(a->slot, b->slot, sizeof a->slot) && !memcmp(a->look, b->look, sizeof a->look) && a->n == b->n && !memcmp(a->p, b->p, a->n * sizeof(Pose));
 }
+static void snap_push(Snap *to, int *n) {
+  if (*n == NUNDO) { free(to[0].p); memmove(to, to + 1, (NUNDO - 1) * sizeof(Snap)); --*n; }
+  snap_take(&to[(*n)++]);
+}
 // Call just before a change. Repeats of one kind (wheel ticks, arrow nudges) within 0.7 s fold into one step; kind 0 never folds.
+static int last_kind;
 static void checkpoint(int kind) {
-  static int last_kind; static DWORD last_at; DWORD now = GetTickCount();
+  static DWORD last_at; DWORD now = GetTickCount();
   int fold = kind && kind == last_kind && now - last_at < 700;
   last_kind = kind; last_at = now;
   if (fold) return;
-  if (G.nundo == NUNDO) { free(G.undo[0].p); memmove(G.undo, G.undo + 1, (NUNDO - 1) * sizeof(Snap)); G.nundo--; }
-  snap_take(&G.undo[G.nundo++]);
+  snap_push(G.undo, &G.nundo);
 }
-static int undo_step(void) {  // restores the newest step that differs from now (clicks that changed nothing are skipped)
-  Snap cur; snap_take(&cur); int done = 0;
-  while (G.nundo && !done) {
-    Snap *s = &G.undo[--G.nundo];
+static int step(Snap *from, int *nfrom, Snap *to, int *nto) {  // restores the newest step that differs from now (clicks that changed nothing are skipped) and keeps now in the other list
+  Snap cur; snap_take(&cur); int done = 0; last_kind = 0;   // the next wheel tick or nudge starts a step of its own
+  while (*nfrom && !done) {
+    Snap *s = &from[--*nfrom];
     if (s->load) { G.file[0] = 0; G.dirty = 1; }   // back before a load: Save must not put the older layout into the loaded file
     if (!snap_eq(s, &cur)) {
+      snap_push(to, nto);
       G.effect = s->effect; G.fps = s->fps; memcpy(G.slot, s->slot, sizeof G.slot); memcpy(G.look, s->look, sizeof G.look);
       for (int i = 0; i < s->n; i++)
         for (int k = 0; k < G.net.nitems; k++) if (!strcmp(G.net.items[k].key, s->p[i].key)) { put_pose(&G.net.items[k], &s->p[i]); break; }
-      mark_dirty(); done = 1;
+      touch(); done = 1;
     }
     free(s->p);
   }
   free(cur.p);
   return done;
 }
+static int undo_step(void) { return step(G.undo, &G.nundo, G.redo, &G.nredo); }
+static int redo_step(void) { return step(G.redo, &G.nredo, G.undo, &G.nundo); }
 
 // ---------------------------------------------------------------- OpenRGB SDK client
 static int send_all(SOCKET s, const void *b, int n) {
@@ -1385,9 +1393,9 @@ static void paint_props(void) {   // the selected device's properties; with seve
   toggle(G.visr, vis, 1, 403, L"Visible");
 }
 static void paint_bar(void) {   // under the canvas: what the mouse and keys do right now, and the snap switch
-  static const wchar_t *IDLE[] = {L"Click", L"Edit", L"Drag", L"Move", L"Ctrl+Click", L"Multi-select", L"Ctrl+Z", L"Undo", NULL},
-                       *ONE[] = {L"Scroll", L"Resize", L"R", L"Rotate", L"H", L"Hide", L"F2", L"Rename", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", NULL},
-                       *MANY[] = {L"Scroll", L"Resize", L"H", L"Hide", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", NULL};
+  static const wchar_t *IDLE[] = {L"Click", L"Edit", L"Drag", L"Move", L"Ctrl+Click", L"Multi-select", L"Ctrl+Z", L"Undo", L"Ctrl+Y", L"Redo", NULL},
+                       *ONE[] = {L"Scroll", L"Resize", L"R", L"Rotate", L"H", L"Hide", L"F2", L"Rename", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", L"Ctrl+Y", L"Redo", NULL},
+                       *MANY[] = {L"Scroll", L"Resize", L"H", L"Hide", L"Esc", L"Deselect", L"Ctrl+Z", L"Undo", L"Ctrl+Y", L"Redo", NULL};
   int ns = nsel(), x = G.info.left + S(12), end = G.snapr.left - S(16), h = S(22), y = (G.info.top + G.info.bottom - h) / 2;
   card(G.info, 18);
   if (G.net.nitems) for (const wchar_t **k = ns > 1 ? MANY : ns ? ONE : IDLE; *k; k += 2) {
@@ -1515,7 +1523,7 @@ static void pick_at(int x, int y) {   // G.drag 10: saturation/value square, 11:
 }
 static void opened(const wchar_t *f) {   // f is now the open layout and matches the screen
   if (f != G.file) wcscpy(G.file, f);
-  mark_dirty(); G.edited = 0; layout();
+  touch(); G.edited = 0; layout();
 }
 // Save writes straight to the open layout file; with none open, and for Save as, it asks where.
 // What is on screen is also kept in canvas-led.cfg on its own, so it survives an exit without Save.
@@ -1534,7 +1542,7 @@ static void layout_file(int op) {
   if (!GetOpenFileNameW(&o)) return;
   char head[8] = ""; FILE *t = _wfopen(f, L"r"); if (t) { fread(head, 1, 7, t); fclose(t); }   // every layout starts with its effect
   if (strcmp(head, "effect\t")) { MessageBoxW(G.hwnd, L"That file is not a Canvas LED layout.", L"Canvas LED", MB_ICONWARNING); return; }   // Save would overwrite it
-  checkpoint(0); G.undo[G.nundo - 1].load = 1;   // a load can be undone like any other change
+  checkpoint(0); G.undo[G.nundo - 1].load = 1; mark_dirty();   // a load can be undone like any other change
   for (int i = 0; i < G.nshapes; i++) free(G.shapes[i].xy);
   free(G.shapes); G.shapes = NULL; G.nshapes = 0; G.nsaved = 0;
   load_cfg(f, 0);
@@ -1833,7 +1841,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       edit_end(1); redraw();
     }
     if (ctrl()) {
-      if (wp == 'Z') { if (undo_step()) { if (G.pick) pick_sync(); redraw(); } }
+      if (wp == 'Z' || wp == 'Y') { if (wp == 'Z' ? undo_step() : redo_step()) { if (G.pick) pick_sync(); redraw(); } }
       else if (wp == 'S' || wp == 'O') layout_file(wp == 'O' ? LOAD : GetKeyState(VK_SHIFT) < 0 ? SAVE_AS : SAVE);
       return 0;
     }
